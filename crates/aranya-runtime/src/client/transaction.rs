@@ -32,8 +32,6 @@ pub struct Transaction<SP: StorageProvider, PS> {
     original_heads_offset: Option<HeadSetOffset>,
     /// Current working perspective
     perspective: Option<SP::Perspective>,
-    /// Head of the current perspective
-    phead: Option<CmdId>,
     /// Written but not committed heads
     heads: BTreeMap<CmdId, Location>,
     /// Tag for associated policy store
@@ -46,7 +44,6 @@ impl<SP: StorageProvider, PS> Transaction<SP, PS> {
             graph_id,
             original_heads_offset: None,
             perspective: None,
-            phead: None,
             heads: BTreeMap::new(),
             policy_store: PhantomData,
         }
@@ -89,7 +86,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     /// committing (e.g. to advertise the frontier while syncing).
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
             let segment = storage.write(p)?;
             self.heads
                 .insert(segment.head_id(), segment.head_location()?);
@@ -313,8 +309,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         perspective.add_command(command, priority)?;
         sink.commit();
 
-        self.phead = Some(command.id());
-
         Ok(())
     }
 
@@ -386,7 +380,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         self.heads.remove(&right.id);
 
         self.perspective = Some(perspective);
-        self.phead = Some(command.id());
 
         Ok(true)
     }
@@ -401,7 +394,14 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         storage: &mut <SP as StorageProvider>::Storage,
         buffer: &mut TraversalBuffer,
     ) -> Result<&mut <SP as StorageProvider>::Perspective, ClientError> {
-        if self.phead == Some(parent.id) {
+        let phead = match &self.perspective {
+            Some(p) => match p.head_address()? {
+                Prior::None | Prior::Merge(_, _) => bug!("expected single head"),
+                Prior::Single(addr) => Some(addr.id),
+            },
+            None => None,
+        };
+        if phead == Some(parent.id) {
             // Command will append to current perspective.
             return Ok(self
                 .perspective
@@ -411,7 +411,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         // Write out the current perspective.
         if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
             let seg = storage.write(p)?;
             self.heads.insert(seg.head_id(), seg.head_location()?);
         }
@@ -425,7 +424,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             .perspective
             .insert(storage.get_linear_perspective(loc)?);
 
-        self.phead = Some(parent.id);
         self.heads.remove(&parent.id);
 
         Ok(p)
@@ -1039,7 +1037,6 @@ mod test {
 
         pub fn flush(&mut self) {
             if let Some(p) = Option::take(&mut self.trx.perspective) {
-                self.trx.phead = None;
                 let seg = self
                     .client
                     .provider
