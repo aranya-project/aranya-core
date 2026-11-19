@@ -146,10 +146,6 @@ pub trait Policy {
     type Effect;
     type Command<'a>: Command;
 
-    /// Policies have a serial number which can be used to order them.
-    /// This is used to support inband policy upgrades.
-    fn serial(&self) -> u32;
-
     /// Evaluate a command at the given perspective. If the command is accepted, effects may
     /// be emitted to the sink and facts may be written to the perspective. Returns an error
     /// for a rejected command.
@@ -257,10 +253,6 @@ mod impls {
         type SealCtx = P::SealCtx;
         type Effect = P::Effect;
         type Command<'a> = P::Command<'a>;
-
-        fn serial(&self) -> u32 {
-            P::serial(self)
-        }
 
         fn call_rule(
             &self,

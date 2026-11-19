@@ -99,10 +99,6 @@ impl Policy for ProbePolicy {
     type Effect = Never;
     type Command<'a> = ProbeCommand;
 
-    fn serial(&self) -> u32 {
-        0
-    }
-
     fn call_rule(
         &self,
         command: &impl Command,

@@ -702,11 +702,12 @@ fn choose_policy<PS: PolicyStore>(
     left: Location,
     right: Location,
 ) -> Result<(PS::Policy, PolicyId), ClientError> {
-    Ok(core::cmp::max_by_key(
-        get_policy(storage, policy_store, left)?,
-        get_policy(storage, policy_store, right)?,
-        |(p, _)| p.serial(),
-    ))
+    let left = get_policy(storage, policy_store, left)?;
+    let right = get_policy(storage, policy_store, right)?;
+    if left.1 != right.1 {
+        bug!("merging different policies, should be unreachable?");
+    }
+    Ok(left)
 }
 
 fn get_policy<PS: PolicyStore>(
@@ -776,10 +777,6 @@ mod test {
         type SealCtx = Never;
         type Effect = Never;
         type Command<'a> = SeqCommand;
-
-        fn serial(&self) -> u32 {
-            0
-        }
 
         fn call_rule(
             &self,
