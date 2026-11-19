@@ -588,7 +588,6 @@ mod test {
         }
 
         fn merge<'a>(
-            &self,
             _target: &'a mut [u8],
             ids: MergeIds,
         ) -> Result<Self::Command<'a>, PolicyError> {

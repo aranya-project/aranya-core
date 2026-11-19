@@ -479,11 +479,7 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
         Ok(())
     }
 
-    fn merge<'a>(
-        &self,
-        _target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<Self::Command<'a>, PolicyError> {
+    fn merge<'a>(_target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError> {
         let (left, right): (Address, Address) = ids.into();
         let id = aranya_crypto::merge_cmd_id::<CE::CS>(left.id, right.id);
         Ok(VmProtocol {
