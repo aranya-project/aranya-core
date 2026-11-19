@@ -187,11 +187,6 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
     type Effect = VmEffect;
     type Command<'a> = VmProtocol<'a>;
 
-    fn serial(&self) -> u32 {
-        // TODO(chip): Implement an actual serial number
-        0u32
-    }
-
     #[instrument(skip_all)]
     fn call_rule(
         &self,

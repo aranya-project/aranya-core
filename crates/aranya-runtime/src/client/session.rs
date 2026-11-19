@@ -534,10 +534,6 @@ mod test {
         type Effect = Never;
         type Command<'a> = SeqCommand;
 
-        fn serial(&self) -> u32 {
-            0
-        }
-
         fn call_rule(
             &self,
             command: &impl Command,

@@ -120,9 +120,7 @@ pub struct TestPolicyStore {
 
 impl TestPolicyStore {
     pub fn new() -> Self {
-        Self {
-            policy: TestPolicy::new(0),
-        }
+        Self { policy: TestPolicy }
     }
 }
 
@@ -146,15 +144,9 @@ impl PolicyStore for TestPolicyStore {
 }
 
 #[derive(Copy, Clone)]
-pub struct TestPolicy {
-    serial: u32,
-}
+pub struct TestPolicy;
 
 impl TestPolicy {
-    pub fn new(serial: u32) -> Self {
-        Self { serial }
-    }
-
     fn origin_check_message(
         &self,
         command: &WireBasic,
@@ -399,10 +391,6 @@ impl Policy for TestPolicy {
     type Action<'a> = TestActions;
     type SealCtx = ();
     type Command<'a> = TestProtocol<'a>;
-
-    fn serial(&self) -> u32 {
-        self.serial
-    }
 
     fn call_rule(
         &self,
