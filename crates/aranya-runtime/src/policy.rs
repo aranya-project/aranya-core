@@ -181,20 +181,16 @@ pub trait Policy {
 
     /// Produces a merge message serialized to target. The `struct` representing the
     /// Command is returned.
-    fn merge<'a>(
-        &self,
-        target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<Self::Command<'a>, PolicyError>;
+    fn merge<'a>(target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError>;
 
     /// Validate a merge command.
-    fn validate_merge(&self, command: &impl Command) -> Result<(), PolicyError> {
+    fn validate_merge(command: &impl Command) -> Result<(), PolicyError> {
         let ids = match command.parent() {
             crate::Prior::Merge(left, right) => MergeIds::from_ordered(left, right),
             _ => None,
         }
         .ok_or(PolicyError::Panic)?;
-        let id = self.merge(&mut [0u8; MAX_COMMAND_LENGTH], ids)?.id();
+        let id = Self::merge(&mut [0u8; MAX_COMMAND_LENGTH], ids)?.id();
         if command.id() == id {
             Ok(())
         } else {
@@ -288,11 +284,10 @@ mod impls {
         }
 
         fn merge<'a>(
-            &self,
             target: &'a mut [u8],
             ids: super::MergeIds,
         ) -> Result<Self::Command<'a>, PolicyError> {
-            P::merge(self, target, ids)
+            P::merge(target, ids)
         }
     }
 

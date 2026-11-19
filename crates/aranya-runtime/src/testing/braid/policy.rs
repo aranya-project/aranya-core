@@ -143,11 +143,7 @@ impl Policy for ProbePolicy {
         match action {}
     }
 
-    fn merge<'a>(
-        &self,
-        _target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<Self::Command<'a>, PolicyError> {
+    fn merge<'a>(_target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError> {
         // Reached only through `validate_merge`: every merge in a program is
         // authored explicitly, and commit braids a multi-head set without
         // writing a merge, so production never adds a merge the oracle does

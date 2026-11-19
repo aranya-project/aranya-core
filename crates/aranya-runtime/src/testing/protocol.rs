@@ -418,11 +418,7 @@ impl Policy for TestPolicy {
         Ok(policy_command.priority())
     }
 
-    fn merge<'a>(
-        &self,
-        target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<TestProtocol<'a>, PolicyError> {
+    fn merge<'a>(target: &'a mut [u8], ids: MergeIds) -> Result<TestProtocol<'a>, PolicyError> {
         let (left, right) = ids.into();
         let command = WireProtocol::Merge(WireMerge { left, right });
         let data = write(target, &command)?;
