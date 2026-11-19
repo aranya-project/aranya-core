@@ -237,6 +237,7 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
             "finalize" => Envelope::Finalize(FinalizeEnvelope {
                 command_id,
                 parent_id,
+                author_id,
                 fact_root: BaseId::default(), // TODO(jdygert): real fact root
             }),
             "ephemeral" => Envelope::Ephemeral(EphemeralEnvelope {
