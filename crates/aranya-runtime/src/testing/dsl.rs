@@ -56,6 +56,7 @@ use core::{
     cell::RefCell,
     fmt::{self, Display},
     iter,
+    time::Duration,
 };
 #[cfg(any(test, feature = "std"))]
 use std::{env, fs};
@@ -72,17 +73,16 @@ use tracing::{debug, error};
 
 use crate::{
     Address, Bytes, COMMAND_RESPONSE_MAX, ClientError, ClientState, CmdId, Command as _,
-    CommandExt as _, GraphId, Keys, LocatedAddress, Location, MAX_COMMAND_LENGTH,
-    MAX_SYNC_MESSAGE_SIZE, MaxCut, PolicyError, Prior, Query as _, RuntimeBuffers, Segment as _,
-    Storage, StorageError, StorageProvider, SyncError, SyncHello, SyncIncoming, TraversalBuffer,
-    mem_spill,
+    CommandExt as _, GraphId, Keys, LocatedAddress, Location, MAX_COMMAND_LENGTH, MaxCut,
+    PolicyError, Prior, Query as _, RuntimeBuffers, Segment as _, Storage, StorageError,
+    StorageProvider, SyncError, SyncIncoming, TraversalBuffer, mem_spill,
     sync::{
-        SyncRequestMessage, Syncer, SyncerError, Ticks,
-        wire::{SyncHelloType, SyncType},
+        HelloConfig, PeerConfig, SyncInstant as _, SyncRequestMessage, Syncer, SyncerError, Ticks,
     },
     testing::{
+        Held,
         protocol::{TestActions, TestEffect, TestPolicy, TestPolicyStore, TestSink},
-        pull_in_process, short_b58,
+        pull_at, settle, short_b58,
     },
 };
 
@@ -96,8 +96,6 @@ use crate::{
 /// the DSL tests this is FULL coverage of the merged fact state, since
 /// `"payload"` is the only name those tests ever write.
 const TEST_FACT_NAMES: &[&str] = &["payload", "Stuff", "seq", "stuff"];
-
-const DEFAULT_MAX_CASCADE_DEPTH: u64 = 100;
 
 const DEFAULT_REPEAT: u64 = 1;
 const DEFAULT_MAX_SYNCS: u64 = 1;
@@ -115,19 +113,6 @@ fn is<const VALUE: u64>(val: &u64) -> bool {
 
 fn is_default<T: Default + PartialEq>(val: &T) -> bool {
     *val == T::default()
-}
-
-/// Tracks per-subscriber state for hello sync debouncing.
-///
-/// A graph change is one command added to the publisher's graph, whether
-/// written locally or received by sync, so a sync that lands ten commands
-/// counts ten times toward the interval.
-#[derive(Clone, Debug)]
-struct HelloSub {
-    /// Notify after this many commands are added to the publisher's graph.
-    notify_interval: u64,
-    /// Commands added since the last notification.
-    changes_since_notify: u64,
 }
 
 /// Determines how GenerateGraph synchronizes clients.
@@ -199,140 +184,6 @@ pub enum HelloTopology {
     HubAndSpoke,
     /// Each client subscribes to the next: 0→1, 1→2, ..., N-1→0.
     Ring,
-}
-
-/// Processes hello sync notifications cascading from a graph change.
-///
-/// `initial_changed` added `new_commands` commands to its graph. Every
-/// command counts toward each subscriber's debounce, and a subscriber that
-/// receives commands from the publisher becomes a changed client with that
-/// many new commands of its own.
-///
-/// Models the daemon's hello protocol: when a client's graph changes, each
-/// subscriber is sent a wire-encoded `Hello` notification carrying the
-/// publisher's advertised head ([`ClientState::hello_head`]: the head itself,
-/// or the virtual synthetic merge of a multi-head set). A subscriber for
-/// which the advertisement signals nothing new
-/// ([`ClientState::should_sync_on_hello`]) does not sync; otherwise it syncs
-/// from the publisher, and if it receives new data it becomes a "changed
-/// client" whose own subscribers are notified. This repeats until no new
-/// data flows or `max_depth` is exceeded.
-#[allow(clippy::too_many_arguments)]
-fn process_hello_notifications<SP: StorageProvider>(
-    graph: u64,
-    initial_changed: u64,
-    new_commands: u64,
-    subscriptions: &mut BTreeMap<(u64, u64), BTreeMap<u64, HelloSub>>,
-    graph_id: GraphId,
-    clients: &BTreeMap<u64, RefCell<ClientState<TestPolicyStore, SP>>>,
-    syncers: &BTreeMap<u64, RefCell<DslSyncer>>,
-    sink: &mut TestSink,
-    rt_buffers: &mut RuntimeBuffers<SP::Segment>,
-    max_depth: u64,
-) -> Result<(), TestError> {
-    // Changed clients this level, with how many commands each gained.
-    let mut changed: BTreeMap<u64, u64> = BTreeMap::new();
-    changed.insert(initial_changed, new_commands);
-    for depth in 0..max_depth {
-        let mut next_changed: BTreeMap<u64, u64> = BTreeMap::new();
-
-        for (&publisher, &added) in &changed {
-            // Collect subscribers that are ready to be notified.
-            let ready: Vec<u64> = match subscriptions.get_mut(&(graph, publisher)) {
-                Some(subs) => subs
-                    .iter_mut()
-                    .filter_map(|(&subscriber, sub)| {
-                        sub.changes_since_notify += added;
-                        if sub.changes_since_notify >= sub.notify_interval {
-                            sub.changes_since_notify = 0;
-                            Some(subscriber)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-                None => continue,
-            };
-
-            for subscriber in ready {
-                debug!(
-                    depth,
-                    publisher, subscriber, "hello sync: notifying subscriber"
-                );
-
-                // The publisher builds the notification the same way the
-                // daemon does: a single head address on the wire. A
-                // multi-head graph advertises its virtual synthetic head.
-                let head = clients
-                    .get(&publisher)
-                    .ok_or(TestError::MissingClient)?
-                    .borrow_mut()
-                    .hello_head(graph_id)?;
-
-                // Round-trip the notification through the wire format.
-                let mut wire = [0u8; MAX_SYNC_MESSAGE_SIZE];
-                let len = postcard::to_slice(
-                    &SyncType::Hello(SyncHelloType::Hello { graph_id, head }),
-                    &mut wire,
-                )
-                .map_err(SyncError::from)?
-                .len();
-                let SyncIncoming::Hello(SyncHello::Hello(notification)) =
-                    SyncIncoming::decode(&wire[..len])?
-                else {
-                    buggy::bug!("hello notification decoded as a different message type");
-                };
-
-                // The subscriber only syncs if the advertised head signals
-                // state it does not hold.
-                let needs_sync = clients
-                    .get(&subscriber)
-                    .ok_or(TestError::MissingClient)?
-                    .borrow_mut()
-                    .should_sync_on_hello(
-                        notification.graph_id(),
-                        notification.head(),
-                        &mut rt_buffers.traversal.primary,
-                    )?;
-
-                let received = if needs_sync {
-                    pull(
-                        graph_id,
-                        subscriber,
-                        publisher,
-                        u64::MAX,
-                        clients,
-                        syncers,
-                        sink,
-                        rt_buffers,
-                    )?
-                    .received
-                } else {
-                    0
-                };
-
-                if received > 0 {
-                    debug!(
-                        depth,
-                        subscriber, received, "hello sync: subscriber received new data"
-                    );
-                    *next_changed.entry(subscriber).or_default() += received as u64;
-                }
-            }
-        }
-
-        if next_changed.is_empty() {
-            debug!(depth, "hello sync: cascade complete");
-            return Ok(());
-        }
-
-        changed = next_changed;
-    }
-
-    #[allow(clippy::panic)]
-    {
-        panic!("hello sync cascade exceeded max depth of {max_depth}");
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1038,10 +889,16 @@ where
     // Each client's syncer, which holds its peer caches.
     let mut syncers: BTreeMap<u64, RefCell<DslSyncer>> = BTreeMap::new();
     let mut rt_buffers = RuntimeBuffers::<<SB::StorageProvider as StorageProvider>::Segment>::new();
-    let mut subscriptions: BTreeMap<(u64, u64), BTreeMap<u64, HelloSub>> = BTreeMap::new();
+    // Each rule takes one tick; messages due by then are delivered after it.
+    let mut now = Ticks::ZERO;
+    // Messages that came due during a pull, for `settle` to deliver.
+    let mut held = Vec::new();
 
     for rule in actions {
         debug!(?rule);
+        now = now
+            .checked_add_duration(TICK)
+            .assume("DSL clock overflowed")?;
 
         match rule {
             TestRule::AddClient { client: id } => {
@@ -1109,6 +966,8 @@ where
                     &syncers,
                     &mut sink,
                     &mut rt_buffers,
+                    now,
+                    &mut held,
                 )?;
 
                 if let Some(mr) = must_receive {
@@ -1117,22 +976,6 @@ where
 
                 if let Some(ms) = must_send {
                     assert_eq!(total_sent, ms);
-                }
-
-                if total_received > 0 && !subscriptions.is_empty() {
-                    let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
-                    process_hello_notifications(
-                        graph,
-                        client,
-                        total_received as u64,
-                        &mut subscriptions,
-                        graph_id,
-                        &clients,
-                        &syncers,
-                        &mut sink,
-                        &mut rt_buffers,
-                        DEFAULT_MAX_CASCADE_DEPTH,
-                    )?;
                 }
 
                 assert_eq!(0, sink.count());
@@ -1173,22 +1016,7 @@ where
 
                 assert_eq!(0, sink.count());
 
-                if !subscriptions.is_empty() {
-                    let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
-                    process_hello_notifications(
-                        graph,
-                        client,
-                        repeat,
-                        &mut subscriptions,
-                        graph_id,
-                        &clients,
-                        &syncers,
-                        &mut sink,
-                        &mut rt_buffers,
-                        DEFAULT_MAX_CASCADE_DEPTH,
-                    )?;
-                    assert_eq!(0, sink.count());
-                }
+                notify_change(&syncers, client, *graph_id, now)?;
             }
 
             TestRule::ActionDelete {
@@ -1214,22 +1042,7 @@ where
 
                 assert_eq!(0, sink.count());
 
-                if !subscriptions.is_empty() {
-                    let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
-                    process_hello_notifications(
-                        graph,
-                        client,
-                        1,
-                        &mut subscriptions,
-                        graph_id,
-                        &clients,
-                        &syncers,
-                        &mut sink,
-                        &mut rt_buffers,
-                        DEFAULT_MAX_CASCADE_DEPTH,
-                    )?;
-                    assert_eq!(0, sink.count());
-                }
+                notify_change(&syncers, client, *graph_id, now)?;
             }
 
             TestRule::ActionNoOp {
@@ -1255,22 +1068,7 @@ where
 
                 assert_eq!(0, sink.count());
 
-                if !subscriptions.is_empty() {
-                    let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
-                    process_hello_notifications(
-                        graph,
-                        client,
-                        1,
-                        &mut subscriptions,
-                        graph_id,
-                        &clients,
-                        &syncers,
-                        &mut sink,
-                        &mut rt_buffers,
-                        DEFAULT_MAX_CASCADE_DEPTH,
-                    )?;
-                    assert_eq!(0, sink.count());
-                }
+                notify_change(&syncers, client, *graph_id, now)?;
             }
 
             TestRule::IngestPoisonThenSet {
@@ -1456,6 +1254,8 @@ where
                             &syncers,
                             &mut sink,
                             &mut rt_buffers,
+                            now,
+                            &mut held,
                         )?
                         .received
                             > 0;
@@ -1492,13 +1292,26 @@ where
                 notify_interval,
             } => {
                 debug!(client, peer, graph, notify_interval, "hello subscribe");
-                subscriptions.entry((graph, peer)).or_default().insert(
-                    client,
-                    HelloSub {
-                        notify_interval,
-                        changes_since_notify: 0,
-                    },
-                );
+                let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
+                let cfg = HelloConfig {
+                    graph_change_delay: TICK * u32::try_from(notify_interval).unwrap(),
+                    duration: NEVER,
+                    schedule_delay: NEVER,
+                };
+                let on_hello = PeerConfig {
+                    sync_on_hello: true,
+                    ..PeerConfig::default()
+                };
+                let mut syncer = syncers
+                    .get(&client)
+                    .ok_or(TestError::MissingClient)?
+                    .borrow_mut();
+                syncer
+                    .add_peer(peer, graph_id, on_hello, now)
+                    .map_err(SyncerError::from)?;
+                syncer
+                    .hello_subscribe(&peer, graph_id, cfg, now)
+                    .map_err(SyncerError::from)?;
             }
             TestRule::HelloUnsubscribe {
                 client,
@@ -1506,9 +1319,13 @@ where
                 graph,
             } => {
                 debug!(client, peer, graph, "hello unsubscribe");
-                if let Some(subs) = subscriptions.get_mut(&(graph, peer)) {
-                    subs.remove(&client);
-                }
+                let graph_id = *graphs.get(&graph).ok_or(TestError::MissingGraph(graph))?;
+                syncers
+                    .get(&client)
+                    .ok_or(TestError::MissingClient)?
+                    .borrow_mut()
+                    .hello_unsubscribe(&peer, graph_id, now)
+                    .map_err(SyncerError::from)?;
             }
             TestRule::HeadCount {
                 client,
@@ -1529,6 +1346,14 @@ where
             }
             _ => {}
         }
+        settle(
+            &clients,
+            &syncers,
+            &mut sink,
+            &mut rt_buffers,
+            now,
+            &mut held,
+        )?;
     }
 
     Ok(())
@@ -1697,6 +1522,28 @@ where
 /// The DSL's [`Syncer`]: peers are client ids.
 type DslSyncer = Syncer<u64, Ticks>;
 
+/// How far the DSL's clock moves per rule.
+const TICK: Duration = Duration::from_secs(1);
+
+/// A keepalive cadence and lease that never come due.
+const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// Tells `client`'s syncer its copy of `graph_id` changed, so its hello
+/// subscribers hear of it.
+fn notify_change(
+    syncers: &BTreeMap<u64, RefCell<DslSyncer>>,
+    client: u64,
+    graph_id: GraphId,
+    now: Ticks,
+) -> Result<(), TestError> {
+    syncers
+        .get(&client)
+        .ok_or(TestError::MissingClient)?
+        .borrow_mut()
+        .notify_local_change(graph_id, now);
+    Ok(())
+}
+
 /// What one [`pull`] moved.
 struct Pulled {
     /// Commands the requester sent in its samples.
@@ -1716,11 +1563,14 @@ fn pull<SP: StorageProvider>(
     syncers: &BTreeMap<u64, RefCell<DslSyncer>>,
     sink: &mut TestSink,
     rt_buffers: &mut RuntimeBuffers<SP::Segment>,
+    now: Ticks,
+    held: &mut Vec<Held<u64>>,
 ) -> Result<Pulled, TestError> {
     let client = |id| clients.get(&id).ok_or(TestError::MissingClient);
     let syncer = |id| syncers.get(&id).ok_or(TestError::MissingClient);
     let mut sent = 0;
-    let received = pull_in_process(
+    let received = pull_at(
+        now,
         graph_id,
         (
             requester,
@@ -1736,6 +1586,7 @@ fn pull<SP: StorageProvider>(
         rt_buffers,
         max_syncs,
         |request| sent += sample_len(request),
+        held,
     )?;
     Ok(Pulled { sent, received })
 }
