@@ -2,7 +2,7 @@ fact Foo[x: int]=>{y: bool}
 command MangleFoo with StubBase {
     policy(this) {
         finish {
-            update Foo[x: 0]=>{y: ?} to {y: 3}
+            update Foo[x: 0]=>{y: ?} to {y: 3};
         }
     }
 }

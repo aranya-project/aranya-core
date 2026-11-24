@@ -4,7 +4,7 @@ command CreateBindValue with StubBase {
     fields {}
     policy(this) {
         finish {
-            create F[i:1] => {s:?}
+            create F[i:1] => {s:?};
         }
     }
 }

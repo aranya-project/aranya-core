@@ -1,6 +1,6 @@
-use test
+use test;
 
 function f() int {
-    let test = 0
-    return test
+    let test = 0;
+    return test;
 }

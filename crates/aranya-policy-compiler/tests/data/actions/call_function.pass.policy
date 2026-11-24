@@ -1,13 +1,13 @@
 // An action may call a function.
 function f(n: int) int {
-    return g(n)
+    return g(n);
 }
 
 function g(n: int) int {
-    return n
+    return n;
 }
 
 action[null] a(n: int) {
-    let x = f(n)
-    check x == n else test_fail()
+    let x = f(n);
+    check x == n else test_fail();
 }
