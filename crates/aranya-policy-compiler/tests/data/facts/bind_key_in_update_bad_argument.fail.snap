@@ -1,4 +1,4 @@
 error: bad argument
   |
-6 |             update F[i:?] => {} to {}
+6 |             update F[i:?] => {} to {};
   |                        ^ Cannot update fact with wildcard keys
