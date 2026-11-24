@@ -76,7 +76,7 @@ policy-version: 2
 ```policy
         base[init] BaseInit {
             fields { key: bytes }
-            get_key(this, _dev: id) option[bytes] { return Some(this.key) }
+            get_key(this, _dev: id) option[bytes] { return Some(this.key); }
         }
 
         fact Key[]=>{key: bytes}
@@ -86,7 +86,7 @@ policy-version: 2
                 return match query Key[] {
                     Some(f) => Some(f.key)
                     None => None
-                }
+                };
             }
         }
 
@@ -95,17 +95,17 @@ policy-version: 2
         command Init with BaseInit {
             policy(this) {
                 finish {
-                    create Key[]=>{key: this.key}
+                    create Key[]=>{key: this.key};
                 }
             }
         }
 
         action[init] init(key: bytes) {
-            publish Init { key: key }
+            publish Init { key: key };
         }
 
         action[basic] insert(i: int, value: string) {
-            publish Insert { i:i, value: value }
+            publish Insert { i:i, value: value };
         }
 
         command Insert with Base {
@@ -118,14 +118,14 @@ policy-version: 2
             }
             policy(this) {
                 finish {
-                    create F[i: this.i]=>{value: this.value}
+                    create F[i: this.i]=>{value: this.value};
                 }
             }
         }
 
         action[basic] run() {
             map F[i:?] as f {
-                publish DoSomething { i: f.i }
+                publish DoSomething { i: f.i };
             }
         }
 
@@ -136,7 +136,7 @@ policy-version: 2
             fields { i: int }
             policy(this) {
                 finish {
-                    update F[i:this.i]=>{ value:? } to { value:"updated" }
+                    update F[i:this.i]=>{ value:? } to { value:"updated" };
                 }
             }
         }

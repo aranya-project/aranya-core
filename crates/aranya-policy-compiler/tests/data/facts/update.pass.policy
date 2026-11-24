@@ -3,7 +3,7 @@ command Test with StubBase {
     policy(this) {
         finish {
             // Tests the short form of the update syntax. https://aranya-project.github.io/policy-book/reference/statements/update
-            update Foo[i: 1] to {a: "updated"}
+            update Foo[i: 1] to {a: "updated"};
         }
     }
 }
