@@ -611,394 +611,394 @@ Policy {
                                         [],
                                         String(
                                             "O",
-                                        ) @ 2823..2826,
-                                    ) @ 2820..2828,
+                                        ) @ 2822..2825,
+                                    ) @ 2820..2827,
                                     Block(
                                         [],
                                         String(
                                             "X",
-                                        ) @ 2837..2840,
-                                    ) @ 2834..2842,
+                                        ) @ 2835..2838,
+                                    ) @ 2833..2840,
                                 ),
-                            ) @ 2808..2842,
+                            ) @ 2808..2840,
                         },
-                    ) @ 2796..2842,
+                    ) @ 2796..2840,
                     Check(
                         CheckStatement {
                             condition: Or(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "p" @ 3093..3094,
-                                        ) @ 3093..3094,
+                                            "p" @ 3091..3092,
+                                        ) @ 3091..3092,
                                         String(
                                             "X",
-                                        ) @ 3098..3101,
-                                    ) @ 3093..3101,
+                                        ) @ 3096..3099,
+                                    ) @ 3091..3099,
                                     Equal(
                                         Identifier(
-                                            "player" @ 3105..3111,
-                                        ) @ 3105..3111,
+                                            "player" @ 3103..3109,
+                                        ) @ 3103..3109,
                                         Identifier(
-                                            "playerX" @ 3115..3122,
-                                        ) @ 3115..3122,
-                                    ) @ 3105..3122,
-                                ) @ 3093..3122,
+                                            "playerX" @ 3113..3120,
+                                        ) @ 3113..3120,
+                                    ) @ 3103..3120,
+                                ) @ 3091..3120,
                                 And(
                                     Equal(
                                         Identifier(
-                                            "p" @ 3128..3129,
-                                        ) @ 3128..3129,
+                                            "p" @ 3126..3127,
+                                        ) @ 3126..3127,
                                         String(
                                             "O",
-                                        ) @ 3133..3136,
-                                    ) @ 3128..3136,
+                                        ) @ 3131..3134,
+                                    ) @ 3126..3134,
                                     Equal(
                                         Identifier(
-                                            "player" @ 3140..3146,
-                                        ) @ 3140..3146,
+                                            "player" @ 3138..3144,
+                                        ) @ 3138..3144,
                                         Identifier(
-                                            "playerO" @ 3150..3157,
-                                        ) @ 3150..3157,
-                                    ) @ 3140..3157,
-                                ) @ 3128..3157,
-                            ) @ 3093..3157,
+                                            "playerO" @ 3148..3155,
+                                        ) @ 3148..3155,
+                                    ) @ 3138..3155,
+                                ) @ 3126..3155,
+                            ) @ 3091..3155,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "bad state: wrong player",
                                     ),
-                                    3164..3200,
+                                    3162..3198,
                                 ),
-                            ) @ 3164..3200,
+                            ) @ 3162..3198,
                         },
-                    ) @ 3086..3200,
+                    ) @ 3084..3198,
                     Check(
                         CheckStatement {
                             condition: FunctionCall(
                                 FunctionCall {
-                                    name: "bounds" @ 3267..3273,
+                                    name: "bounds" @ 3265..3271,
                                     arguments: [
                                         Identifier(
-                                            "X" @ 3274..3275,
-                                        ) @ 3274..3275,
+                                            "X" @ 3272..3273,
+                                        ) @ 3272..3273,
                                     ],
                                 },
-                            ) @ 3267..3276,
+                            ) @ 3265..3274,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "X out of bounds",
                                     ),
-                                    3282..3310,
+                                    3280..3308,
                                 ),
-                            ) @ 3282..3310,
+                            ) @ 3280..3308,
                         },
-                    ) @ 3261..3310,
+                    ) @ 3259..3308,
                     Check(
                         CheckStatement {
                             condition: FunctionCall(
                                 FunctionCall {
-                                    name: "bounds" @ 3326..3332,
+                                    name: "bounds" @ 3324..3330,
                                     arguments: [
                                         Identifier(
-                                            "Y" @ 3333..3334,
-                                        ) @ 3333..3334,
+                                            "Y" @ 3331..3332,
+                                        ) @ 3331..3332,
                                     ],
                                 },
-                            ) @ 3326..3335,
+                            ) @ 3324..3333,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "Y out of bounds",
                                     ),
-                                    3341..3369,
+                                    3339..3367,
                                 ),
-                            ) @ 3341..3369,
+                            ) @ 3339..3367,
                         },
-                    ) @ 3320..3369,
+                    ) @ 3318..3367,
                     Finish(
                         [
                             Create(
                                 CreateStatement {
                                     fact: FactLiteral {
-                                        name: "Field" @ 3610..3615,
+                                        name: "Field" @ 3608..3613,
                                         key_fields: [
                                             (
-                                                "gameID" @ 3616..3622,
+                                                "gameID" @ 3614..3620,
                                                 Expression(
                                                     Identifier(
-                                                        "gameID" @ 3616..3622,
-                                                    ) @ 3616..3622,
+                                                        "gameID" @ 3614..3620,
+                                                    ) @ 3614..3620,
                                                 ),
                                             ),
                                             (
-                                                "x" @ 3624..3625,
+                                                "x" @ 3622..3623,
                                                 Expression(
                                                     Identifier(
-                                                        "X" @ 3627..3628,
-                                                    ) @ 3627..3628,
+                                                        "X" @ 3625..3626,
+                                                    ) @ 3625..3626,
                                                 ),
                                             ),
                                             (
-                                                "y" @ 3630..3631,
+                                                "y" @ 3628..3629,
                                                 Expression(
                                                     Identifier(
-                                                        "Y" @ 3633..3634,
-                                                    ) @ 3633..3634,
+                                                        "Y" @ 3631..3632,
+                                                    ) @ 3631..3632,
                                                 ),
                                             ),
                                         ],
                                         value_fields: Some(
                                             [
                                                 (
-                                                    "p" @ 3638..3639,
+                                                    "p" @ 3636..3637,
                                                     Expression(
                                                         Identifier(
-                                                            "p" @ 3638..3639,
-                                                        ) @ 3638..3639,
+                                                            "p" @ 3636..3637,
+                                                        ) @ 3636..3637,
                                                     ),
                                                 ),
                                             ],
                                         ),
                                     },
                                 },
-                            ) @ 3603..3640,
+                            ) @ 3601..3638,
                             FunctionCall(
                                 FunctionCall {
-                                    name: "set_next_player" @ 3654..3669,
+                                    name: "set_next_player" @ 3652..3667,
                                     arguments: [
                                         Identifier(
-                                            "gameID" @ 3670..3676,
-                                        ) @ 3670..3676,
+                                            "gameID" @ 3668..3674,
+                                        ) @ 3668..3674,
                                         Identifier(
-                                            "nextp" @ 3678..3683,
-                                        ) @ 3678..3683,
+                                            "nextp" @ 3676..3681,
+                                        ) @ 3676..3681,
                                     ],
                                 },
-                            ) @ 3654..3684,
+                            ) @ 3652..3682,
                             Emit(
                                 NamedStruct(
                                     NamedStruct {
-                                        name: "GameUpdate" @ 3704..3714,
+                                        name: "GameUpdate" @ 3702..3712,
                                         fields: [
                                             (
-                                                "gameID" @ 3732..3738,
+                                                "gameID" @ 3730..3736,
                                                 Identifier(
-                                                    "gameID" @ 3732..3738,
-                                                ) @ 3732..3738,
+                                                    "gameID" @ 3730..3736,
+                                                ) @ 3730..3736,
                                             ),
                                             (
-                                                "player" @ 3756..3762,
+                                                "player" @ 3754..3760,
                                                 Identifier(
-                                                    "player" @ 3756..3762,
-                                                ) @ 3756..3762,
+                                                    "player" @ 3754..3760,
+                                                ) @ 3754..3760,
                                             ),
                                             (
-                                                "p" @ 3780..3781,
+                                                "p" @ 3778..3779,
                                                 Identifier(
-                                                    "p" @ 3780..3781,
-                                                ) @ 3780..3781,
+                                                    "p" @ 3778..3779,
+                                                ) @ 3778..3779,
                                             ),
                                             (
-                                                "X" @ 3799..3800,
+                                                "X" @ 3797..3798,
                                                 Identifier(
-                                                    "X" @ 3799..3800,
-                                                ) @ 3799..3800,
+                                                    "X" @ 3797..3798,
+                                                ) @ 3797..3798,
                                             ),
                                             (
-                                                "Y" @ 3818..3819,
+                                                "Y" @ 3816..3817,
                                                 Identifier(
-                                                    "Y" @ 3818..3819,
-                                                ) @ 3818..3819,
+                                                    "Y" @ 3816..3817,
+                                                ) @ 3816..3817,
                                             ),
                                         ],
                                         sources: [],
-                                        span: 3704..3834,
+                                        span: 3702..3832,
                                     },
-                                ) @ 3704..3834,
-                            ) @ 3699..3834,
+                                ) @ 3702..3832,
+                            ) @ 3697..3832,
                         ],
-                    ) @ 3582..3845,
+                    ) @ 3580..3843,
                 ],
-                span: 1707..3853,
+                span: 1707..3851,
             },
             recalls: [],
-            span: 1707..3853,
+            span: 1707..3851,
         },
         CommandDefinition {
-            base: "Base" @ 5270..5274,
+            base: "Base" @ 5250..5254,
             attributes: [],
-            name: "Move2" @ 5259..5264,
+            name: "Move2" @ 5239..5244,
             fields: [
                 Field(
                     FieldDefinition {
-                        name: "gameID" @ 5298..5304,
-                        vtype: Id @ 5306..5308,
+                        name: "gameID" @ 5278..5284,
+                        vtype: Id @ 5286..5288,
                     },
                 ),
                 Field(
                     FieldDefinition {
-                        name: "X" @ 5318..5319,
-                        vtype: Int @ 5321..5324,
+                        name: "X" @ 5298..5299,
+                        vtype: Int @ 5301..5304,
                     },
                 ),
                 Field(
                     FieldDefinition {
-                        name: "Y" @ 5334..5335,
-                        vtype: Int @ 5337..5340,
+                        name: "Y" @ 5314..5315,
+                        vtype: Int @ 5317..5320,
                     },
                 ),
             ],
             policy: PolicyBlockDefinition {
                 parameters: MethodParams {
                     this: Some(
-                        5359..5363,
+                        5339..5343,
                     ),
                     envelope: None,
-                    other_params: [] @ 5363..5363,
+                    other_params: [] @ 5343..5343,
                 },
                 body: [
                     Let(
                         LetStatement {
-                            name: "player" @ 5379..5385,
+                            name: "player" @ 5359..5365,
                             value: Dot(
                                 Identifier(
-                                    "envelope" @ 5388..5396,
-                                ) @ 5388..5396,
-                                "author_id" @ 5397..5406,
-                            ) @ 5388..5406,
+                                    "envelope" @ 5368..5376,
+                                ) @ 5368..5376,
+                                "author_id" @ 5377..5386,
+                            ) @ 5368..5386,
                         },
-                    ) @ 5375..5406,
+                    ) @ 5355..5386,
                     Let(
                         LetStatement {
-                            name: "players" @ 5420..5427,
+                            name: "players" @ 5400..5407,
                             value: Coalesce(
                                 InternalFunction(
                                     Query(
                                         FactLiteral {
-                                            name: "PlayerProfile" @ 5436..5449,
+                                            name: "PlayerProfile" @ 5416..5429,
                                             key_fields: [
                                                 (
-                                                    "gameID" @ 5450..5456,
+                                                    "gameID" @ 5430..5436,
                                                     Expression(
                                                         Identifier(
-                                                            "gameID" @ 5450..5456,
-                                                        ) @ 5450..5456,
+                                                            "gameID" @ 5430..5436,
+                                                        ) @ 5430..5436,
                                                     ),
                                                 ),
                                             ],
                                             value_fields: Some(
                                                 [
                                                     (
-                                                        "x" @ 5460..5461,
+                                                        "x" @ 5440..5441,
                                                         Bind(
-                                                            5463..5464,
+                                                            5443..5444,
                                                         ),
                                                     ),
                                                     (
-                                                        "o" @ 5466..5467,
+                                                        "o" @ 5446..5447,
                                                         Bind(
-                                                            5469..5470,
+                                                            5449..5450,
                                                         ),
                                                     ),
                                                 ],
                                             ),
                                         },
                                     ),
-                                ) @ 5430..5471,
+                                ) @ 5410..5451,
                                 InternalFunction(
                                     TestFail(
                                         None,
-                                        5475..5486,
+                                        5455..5466,
                                     ),
-                                ) @ 5475..5486,
-                            ) @ 5430..5486,
+                                ) @ 5455..5466,
+                            ) @ 5410..5466,
                         },
-                    ) @ 5416..5486,
+                    ) @ 5396..5466,
                     Let(
                         LetStatement {
-                            name: "p" @ 5500..5501,
+                            name: "p" @ 5480..5481,
                             value: Coalesce(
                                 InternalFunction(
                                     Query(
                                         FactLiteral {
-                                            name: "NextPlayer" @ 5510..5520,
+                                            name: "NextPlayer" @ 5490..5500,
                                             key_fields: [
                                                 (
-                                                    "gameID" @ 5521..5527,
+                                                    "gameID" @ 5501..5507,
                                                     Expression(
                                                         Identifier(
-                                                            "gameID" @ 5521..5527,
-                                                        ) @ 5521..5527,
+                                                            "gameID" @ 5501..5507,
+                                                        ) @ 5501..5507,
                                                     ),
                                                 ),
                                             ],
                                             value_fields: Some(
                                                 [
                                                     (
-                                                        "p" @ 5531..5532,
+                                                        "p" @ 5511..5512,
                                                         Bind(
-                                                            5534..5535,
+                                                            5514..5515,
                                                         ),
                                                     ),
                                                 ],
                                             ),
                                         },
                                     ),
-                                ) @ 5504..5536,
+                                ) @ 5484..5516,
                                 InternalFunction(
                                     TestFail(
                                         None,
-                                        5540..5551,
+                                        5520..5531,
                                     ),
-                                ) @ 5540..5551,
-                            ) @ 5504..5551,
+                                ) @ 5520..5531,
+                            ) @ 5484..5531,
                         },
-                    ) @ 5496..5551,
+                    ) @ 5476..5531,
                     Let(
                         LetStatement {
-                            name: "nextp" @ 5565..5570,
+                            name: "nextp" @ 5545..5550,
                             value: InternalFunction(
                                 If(
                                     Equal(
                                         Identifier(
-                                            "p" @ 5576..5577,
-                                        ) @ 5576..5577,
+                                            "p" @ 5556..5557,
+                                        ) @ 5556..5557,
                                         String(
                                             "X",
-                                        ) @ 5581..5584,
-                                    ) @ 5576..5584,
+                                        ) @ 5561..5564,
+                                    ) @ 5556..5564,
                                     Block(
                                         [],
                                         String(
                                             "O",
-                                        ) @ 5588..5591,
-                                    ) @ 5585..5593,
+                                        ) @ 5567..5570,
+                                    ) @ 5565..5572,
                                     Block(
                                         [],
                                         String(
                                             "X",
-                                        ) @ 5602..5605,
-                                    ) @ 5599..5607,
+                                        ) @ 5580..5583,
+                                    ) @ 5578..5585,
                                 ),
-                            ) @ 5573..5607,
+                            ) @ 5553..5585,
                         },
-                    ) @ 5561..5607,
+                    ) @ 5541..5585,
                     Check(
                         CheckStatement {
                             condition: Not(
                                 InternalFunction(
                                     Exists(
                                         FactLiteral {
-                                            name: "GameOver" @ 5632..5640,
+                                            name: "GameOver" @ 5610..5618,
                                             key_fields: [
                                                 (
-                                                    "gameID" @ 5641..5647,
+                                                    "gameID" @ 5619..5625,
                                                     Expression(
                                                         Identifier(
-                                                            "gameID" @ 5641..5647,
-                                                        ) @ 5641..5647,
+                                                            "gameID" @ 5619..5625,
+                                                        ) @ 5619..5625,
                                                     ),
                                                 ),
                                             ],
@@ -1007,146 +1007,146 @@ Policy {
                                             ),
                                         },
                                     ),
-                                ) @ 5625..5652,
-                            ) @ 5624..5652,
+                                ) @ 5603..5630,
+                            ) @ 5602..5630,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "game is over",
                                     ),
-                                    5658..5683,
+                                    5636..5661,
                                 ),
-                            ) @ 5658..5683,
+                            ) @ 5636..5661,
                         },
-                    ) @ 5618..5683,
+                    ) @ 5596..5661,
                     Check(
                         CheckStatement {
                             condition: FunctionCall(
                                 FunctionCall {
-                                    name: "bounds" @ 5699..5705,
+                                    name: "bounds" @ 5677..5683,
                                     arguments: [
                                         Identifier(
-                                            "X" @ 5706..5707,
-                                        ) @ 5706..5707,
+                                            "X" @ 5684..5685,
+                                        ) @ 5684..5685,
                                     ],
                                 },
-                            ) @ 5699..5708,
+                            ) @ 5677..5686,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "X invalid",
                                     ),
-                                    5714..5736,
+                                    5692..5714,
                                 ),
-                            ) @ 5714..5736,
+                            ) @ 5692..5714,
                         },
-                    ) @ 5693..5736,
+                    ) @ 5671..5714,
                     Check(
                         CheckStatement {
                             condition: FunctionCall(
                                 FunctionCall {
-                                    name: "bounds" @ 5752..5758,
+                                    name: "bounds" @ 5730..5736,
                                     arguments: [
                                         Identifier(
-                                            "Y" @ 5759..5760,
-                                        ) @ 5759..5760,
+                                            "Y" @ 5737..5738,
+                                        ) @ 5737..5738,
                                     ],
                                 },
-                            ) @ 5752..5761,
+                            ) @ 5730..5739,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "Y invalid",
                                     ),
-                                    5767..5789,
+                                    5745..5767,
                                 ),
-                            ) @ 5767..5789,
+                            ) @ 5745..5767,
                         },
-                    ) @ 5746..5789,
+                    ) @ 5724..5767,
                     Check(
                         CheckStatement {
                             condition: Or(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "p" @ 5806..5807,
-                                        ) @ 5806..5807,
+                                            "p" @ 5784..5785,
+                                        ) @ 5784..5785,
                                         String(
                                             "X",
-                                        ) @ 5811..5814,
-                                    ) @ 5806..5814,
+                                        ) @ 5789..5792,
+                                    ) @ 5784..5792,
                                     Equal(
                                         Identifier(
-                                            "player" @ 5818..5824,
-                                        ) @ 5818..5824,
+                                            "player" @ 5796..5802,
+                                        ) @ 5796..5802,
                                         Dot(
                                             Identifier(
-                                                "players" @ 5828..5835,
-                                            ) @ 5828..5835,
-                                            "x" @ 5836..5837,
-                                        ) @ 5828..5837,
-                                    ) @ 5818..5837,
-                                ) @ 5806..5837,
+                                                "players" @ 5806..5813,
+                                            ) @ 5806..5813,
+                                            "x" @ 5814..5815,
+                                        ) @ 5806..5815,
+                                    ) @ 5796..5815,
+                                ) @ 5784..5815,
                                 And(
                                     Equal(
                                         Identifier(
-                                            "p" @ 5843..5844,
-                                        ) @ 5843..5844,
+                                            "p" @ 5821..5822,
+                                        ) @ 5821..5822,
                                         String(
                                             "O",
-                                        ) @ 5848..5851,
-                                    ) @ 5843..5851,
+                                        ) @ 5826..5829,
+                                    ) @ 5821..5829,
                                     Equal(
                                         Identifier(
-                                            "player" @ 5855..5861,
-                                        ) @ 5855..5861,
+                                            "player" @ 5833..5839,
+                                        ) @ 5833..5839,
                                         Dot(
                                             Identifier(
-                                                "players" @ 5865..5872,
-                                            ) @ 5865..5872,
-                                            "o" @ 5873..5874,
-                                        ) @ 5865..5874,
-                                    ) @ 5855..5874,
-                                ) @ 5843..5874,
-                            ) @ 5806..5874,
+                                                "players" @ 5843..5850,
+                                            ) @ 5843..5850,
+                                            "o" @ 5851..5852,
+                                        ) @ 5843..5852,
+                                    ) @ 5833..5852,
+                                ) @ 5821..5852,
+                            ) @ 5784..5852,
                             else_expression: InternalFunction(
                                 TestFail(
                                     Some(
                                         "bad state: wrong player",
                                     ),
-                                    5881..5917,
+                                    5859..5895,
                                 ),
-                            ) @ 5881..5917,
+                            ) @ 5859..5895,
                         },
-                    ) @ 5799..5917,
+                    ) @ 5777..5895,
                     Match(
                         MatchStatement {
                             scrutinee: FunctionCall(
                                 FunctionCall {
-                                    name: "game_over" @ 5934..5943,
+                                    name: "game_over" @ 5912..5921,
                                     arguments: [
                                         Identifier(
-                                            "gameID" @ 5944..5950,
-                                        ) @ 5944..5950,
+                                            "gameID" @ 5922..5928,
+                                        ) @ 5922..5928,
                                         Identifier(
-                                            "X" @ 5952..5953,
-                                        ) @ 5952..5953,
+                                            "X" @ 5930..5931,
+                                        ) @ 5930..5931,
                                         Identifier(
-                                            "Y" @ 5955..5956,
-                                        ) @ 5955..5956,
+                                            "Y" @ 5933..5934,
+                                        ) @ 5933..5934,
                                         Identifier(
-                                            "p" @ 5958..5959,
-                                        ) @ 5958..5959,
+                                            "p" @ 5936..5937,
+                                        ) @ 5936..5937,
                                     ],
                                 },
-                            ) @ 5934..5960,
+                            ) @ 5912..5938,
                             arms: [
                                 MatchArm {
                                     pattern: Values(
                                         [
                                             Bool(
                                                 true,
-                                            ) @ 5975..5979,
+                                            ) @ 5953..5957,
                                         ],
                                     ),
                                     body: [
@@ -1155,88 +1155,88 @@ Policy {
                                                 Create(
                                                     CreateStatement {
                                                         fact: FactLiteral {
-                                                            name: "Field" @ 6037..6042,
+                                                            name: "Field" @ 6015..6020,
                                                             key_fields: [
                                                                 (
-                                                                    "gameID" @ 6043..6049,
+                                                                    "gameID" @ 6021..6027,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "gameID" @ 6043..6049,
-                                                                        ) @ 6043..6049,
+                                                                            "gameID" @ 6021..6027,
+                                                                        ) @ 6021..6027,
                                                                     ),
                                                                 ),
                                                                 (
-                                                                    "x" @ 6051..6052,
+                                                                    "x" @ 6029..6030,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "X" @ 6054..6055,
-                                                                        ) @ 6054..6055,
+                                                                            "X" @ 6032..6033,
+                                                                        ) @ 6032..6033,
                                                                     ),
                                                                 ),
                                                                 (
-                                                                    "y" @ 6057..6058,
+                                                                    "y" @ 6035..6036,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "Y" @ 6060..6061,
-                                                                        ) @ 6060..6061,
+                                                                            "Y" @ 6038..6039,
+                                                                        ) @ 6038..6039,
                                                                     ),
                                                                 ),
                                                             ],
                                                             value_fields: Some(
                                                                 [
                                                                     (
-                                                                        "p" @ 6065..6066,
+                                                                        "p" @ 6043..6044,
                                                                         Expression(
                                                                             Identifier(
-                                                                                "p" @ 6065..6066,
-                                                                            ) @ 6065..6066,
+                                                                                "p" @ 6043..6044,
+                                                                            ) @ 6043..6044,
                                                                         ),
                                                                     ),
                                                                 ],
                                                             ),
                                                         },
                                                     },
-                                                ) @ 6030..6067,
+                                                ) @ 6008..6045,
                                                 Delete(
                                                     DeleteStatement {
                                                         fact: FactLiteral {
-                                                            name: "NextPlayer" @ 6096..6106,
+                                                            name: "NextPlayer" @ 6074..6084,
                                                             key_fields: [
                                                                 (
-                                                                    "gameID" @ 6107..6113,
+                                                                    "gameID" @ 6085..6091,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "gameID" @ 6107..6113,
-                                                                        ) @ 6107..6113,
+                                                                            "gameID" @ 6085..6091,
+                                                                        ) @ 6085..6091,
                                                                     ),
                                                                 ),
                                                             ],
                                                             value_fields: Some(
                                                                 [
                                                                     (
-                                                                        "p" @ 6117..6118,
+                                                                        "p" @ 6095..6096,
                                                                         Expression(
                                                                             Identifier(
-                                                                                "p" @ 6117..6118,
-                                                                            ) @ 6117..6118,
+                                                                                "p" @ 6095..6096,
+                                                                            ) @ 6095..6096,
                                                                         ),
                                                                     ),
                                                                 ],
                                                             ),
                                                         },
                                                     },
-                                                ) @ 6089..6119,
+                                                ) @ 6067..6097,
                                                 Create(
                                                     CreateStatement {
                                                         fact: FactLiteral {
-                                                            name: "GameOver" @ 6148..6156,
+                                                            name: "GameOver" @ 6126..6134,
                                                             key_fields: [
                                                                 (
-                                                                    "gameID" @ 6157..6163,
+                                                                    "gameID" @ 6135..6141,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "gameID" @ 6157..6163,
-                                                                        ) @ 6157..6163,
+                                                                            "gameID" @ 6135..6141,
+                                                                        ) @ 6135..6141,
                                                                     ),
                                                                 ),
                                                             ],
@@ -1245,38 +1245,38 @@ Policy {
                                                             ),
                                                         },
                                                     },
-                                                ) @ 6141..6168,
+                                                ) @ 6119..6146,
                                                 Emit(
                                                     NamedStruct(
                                                         NamedStruct {
-                                                            name: "GameOver" @ 6195..6203,
+                                                            name: "GameOver" @ 6173..6181,
                                                             fields: [
                                                                 (
-                                                                    "gameID" @ 6229..6235,
+                                                                    "gameID" @ 6207..6213,
                                                                     Identifier(
-                                                                        "gameID" @ 6229..6235,
-                                                                    ) @ 6229..6235,
+                                                                        "gameID" @ 6207..6213,
+                                                                    ) @ 6207..6213,
                                                                 ),
                                                                 (
-                                                                    "winner" @ 6261..6267,
+                                                                    "winner" @ 6239..6245,
                                                                     Identifier(
-                                                                        "player" @ 6269..6275,
-                                                                    ) @ 6269..6275,
+                                                                        "player" @ 6247..6253,
+                                                                    ) @ 6247..6253,
                                                                 ),
                                                                 (
-                                                                    "p" @ 6301..6302,
+                                                                    "p" @ 6279..6280,
                                                                     Identifier(
-                                                                        "p" @ 6301..6302,
-                                                                    ) @ 6301..6302,
+                                                                        "p" @ 6279..6280,
+                                                                    ) @ 6279..6280,
                                                                 ),
                                                             ],
                                                             sources: [],
-                                                            span: 6195..6325,
+                                                            span: 6173..6303,
                                                         },
-                                                    ) @ 6195..6325,
-                                                ) @ 6190..6325,
+                                                    ) @ 6173..6303,
+                                                ) @ 6168..6303,
                                             ],
-                                        ) @ 6001..6344,
+                                        ) @ 5979..6322,
                                     ],
                                 },
                                 MatchArm {
@@ -1284,7 +1284,7 @@ Policy {
                                         [
                                             Bool(
                                                 false,
-                                            ) @ 6371..6376,
+                                            ) @ 6349..6354,
                                         ],
                                     ),
                                     body: [
@@ -1293,114 +1293,114 @@ Policy {
                                                 Create(
                                                     CreateStatement {
                                                         fact: FactLiteral {
-                                                            name: "Field" @ 6434..6439,
+                                                            name: "Field" @ 6412..6417,
                                                             key_fields: [
                                                                 (
-                                                                    "gameID" @ 6440..6446,
+                                                                    "gameID" @ 6418..6424,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "gameID" @ 6440..6446,
-                                                                        ) @ 6440..6446,
+                                                                            "gameID" @ 6418..6424,
+                                                                        ) @ 6418..6424,
                                                                     ),
                                                                 ),
                                                                 (
-                                                                    "x" @ 6448..6449,
+                                                                    "x" @ 6426..6427,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "X" @ 6451..6452,
-                                                                        ) @ 6451..6452,
+                                                                            "X" @ 6429..6430,
+                                                                        ) @ 6429..6430,
                                                                     ),
                                                                 ),
                                                                 (
-                                                                    "y" @ 6454..6455,
+                                                                    "y" @ 6432..6433,
                                                                     Expression(
                                                                         Identifier(
-                                                                            "Y" @ 6457..6458,
-                                                                        ) @ 6457..6458,
+                                                                            "Y" @ 6435..6436,
+                                                                        ) @ 6435..6436,
                                                                     ),
                                                                 ),
                                                             ],
                                                             value_fields: Some(
                                                                 [
                                                                     (
-                                                                        "p" @ 6462..6463,
+                                                                        "p" @ 6440..6441,
                                                                         Expression(
                                                                             Identifier(
-                                                                                "p" @ 6462..6463,
-                                                                            ) @ 6462..6463,
+                                                                                "p" @ 6440..6441,
+                                                                            ) @ 6440..6441,
                                                                         ),
                                                                     ),
                                                                 ],
                                                             ),
                                                         },
                                                     },
-                                                ) @ 6427..6464,
+                                                ) @ 6405..6442,
                                                 FunctionCall(
                                                     FunctionCall {
-                                                        name: "set_next_player" @ 6486..6501,
+                                                        name: "set_next_player" @ 6464..6479,
                                                         arguments: [
                                                             Identifier(
-                                                                "gameID" @ 6502..6508,
-                                                            ) @ 6502..6508,
+                                                                "gameID" @ 6480..6486,
+                                                            ) @ 6480..6486,
                                                             Identifier(
-                                                                "op" @ 6510..6512,
-                                                            ) @ 6510..6512,
+                                                                "op" @ 6488..6490,
+                                                            ) @ 6488..6490,
                                                         ],
                                                     },
-                                                ) @ 6486..6513,
+                                                ) @ 6464..6491,
                                                 Emit(
                                                     NamedStruct(
                                                         NamedStruct {
-                                                            name: "GameUpdate" @ 6540..6550,
+                                                            name: "GameUpdate" @ 6518..6528,
                                                             fields: [
                                                                 (
-                                                                    "gameID" @ 6576..6582,
+                                                                    "gameID" @ 6554..6560,
                                                                     Identifier(
-                                                                        "gameID" @ 6576..6582,
-                                                                    ) @ 6576..6582,
+                                                                        "gameID" @ 6554..6560,
+                                                                    ) @ 6554..6560,
                                                                 ),
                                                                 (
-                                                                    "player" @ 6608..6614,
+                                                                    "player" @ 6586..6592,
                                                                     Identifier(
-                                                                        "player" @ 6608..6614,
-                                                                    ) @ 6608..6614,
+                                                                        "player" @ 6586..6592,
+                                                                    ) @ 6586..6592,
                                                                 ),
                                                                 (
-                                                                    "p" @ 6640..6641,
+                                                                    "p" @ 6618..6619,
                                                                     Identifier(
-                                                                        "p" @ 6640..6641,
-                                                                    ) @ 6640..6641,
+                                                                        "p" @ 6618..6619,
+                                                                    ) @ 6618..6619,
                                                                 ),
                                                                 (
-                                                                    "x" @ 6667..6668,
+                                                                    "x" @ 6645..6646,
                                                                     Identifier(
-                                                                        "X" @ 6670..6671,
-                                                                    ) @ 6670..6671,
+                                                                        "X" @ 6648..6649,
+                                                                    ) @ 6648..6649,
                                                                 ),
                                                                 (
-                                                                    "y" @ 6697..6698,
+                                                                    "y" @ 6675..6676,
                                                                     Identifier(
-                                                                        "Y" @ 6700..6701,
-                                                                    ) @ 6700..6701,
+                                                                        "Y" @ 6678..6679,
+                                                                    ) @ 6678..6679,
                                                                 ),
                                                             ],
                                                             sources: [],
-                                                            span: 6540..6724,
+                                                            span: 6518..6702,
                                                         },
-                                                    ) @ 6540..6724,
-                                                ) @ 6535..6724,
+                                                    ) @ 6518..6702,
+                                                ) @ 6513..6702,
                                             ],
-                                        ) @ 6398..6743,
+                                        ) @ 6376..6721,
                                     ],
                                 },
                             ],
                         },
-                    ) @ 5928..6767,
+                    ) @ 5906..6745,
                 ],
-                span: 5251..6775,
+                span: 5231..6753,
             },
             recalls: [],
-            span: 5251..6775,
+            span: 5231..6753,
         },
     ],
     base_commands: [],
@@ -1441,774 +1441,774 @@ Policy {
             span: 320..381,
         },
         FunctionDefinition {
-            name: "game_over" @ 3864..3873,
+            name: "game_over" @ 3862..3871,
             parameters: [
                 Param {
-                    name: "gameID" @ 3874..3880,
-                    vtype: Id @ 3882..3884,
+                    name: "gameID" @ 3872..3878,
+                    vtype: Id @ 3880..3882,
                 },
                 Param {
-                    name: "x" @ 3886..3887,
-                    vtype: Int @ 3889..3892,
+                    name: "x" @ 3884..3885,
+                    vtype: Int @ 3887..3890,
                 },
                 Param {
-                    name: "y" @ 3894..3895,
-                    vtype: Int @ 3897..3900,
+                    name: "y" @ 3892..3893,
+                    vtype: Int @ 3895..3898,
                 },
                 Param {
-                    name: "p" @ 3902..3903,
-                    vtype: String @ 3905..3911,
+                    name: "p" @ 3900..3901,
+                    vtype: String @ 3903..3909,
                 },
             ],
-            return_type: Bool @ 3913..3917,
+            return_type: Bool @ 3911..3915,
             body: [
                 Let(
                     LetStatement {
-                        name: "f00" @ 3928..3931,
+                        name: "f00" @ 3926..3929,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 3937..3938,
-                                        ) @ 3937..3938,
+                                            "x" @ 3935..3936,
+                                        ) @ 3935..3936,
                                         Int(
-                                            0 @ 3942..3943,
-                                        ) @ 3942..3943,
-                                    ) @ 3937..3943,
+                                            0 @ 3940..3941,
+                                        ) @ 3940..3941,
+                                    ) @ 3935..3941,
                                     Equal(
                                         Identifier(
-                                            "y" @ 3947..3948,
-                                        ) @ 3947..3948,
+                                            "y" @ 3945..3946,
+                                        ) @ 3945..3946,
                                         Int(
-                                            0 @ 3952..3953,
-                                        ) @ 3952..3953,
-                                    ) @ 3947..3953,
-                                ) @ 3937..3953,
+                                            0 @ 3950..3951,
+                                        ) @ 3950..3951,
+                                    ) @ 3945..3951,
+                                ) @ 3935..3951,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 3962..3963,
-                                            ) @ 3962..3963,
+                                                "p" @ 3959..3960,
+                                            ) @ 3959..3960,
                                         ),
-                                    ) @ 3957..3964,
-                                ) @ 3954..3966,
+                                    ) @ 3954..3961,
+                                ) @ 3952..3963,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 3981..3986,
+                                                name: "Field" @ 3977..3982,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 3987..3993,
+                                                        "gameID" @ 3983..3989,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 3987..3993,
-                                                            ) @ 3987..3993,
+                                                                "gameID" @ 3983..3989,
+                                                            ) @ 3983..3989,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 3995..3996,
+                                                        "x" @ 3991..3992,
                                                         Expression(
                                                             Int(
-                                                                0 @ 3998..3999,
-                                                            ) @ 3998..3999,
+                                                                0 @ 3994..3995,
+                                                            ) @ 3994..3995,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4001..4002,
+                                                        "y" @ 3997..3998,
                                                         Expression(
                                                             Int(
-                                                                0 @ 4004..4005,
-                                                            ) @ 4004..4005,
+                                                                0 @ 4000..4001,
+                                                            ) @ 4000..4001,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4009..4010,
+                                                            "p" @ 4005..4006,
                                                             Bind(
-                                                                4012..4013,
+                                                                4008..4009,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 3975..4014,
-                                ) @ 3972..4016,
+                                    ) @ 3971..4010,
+                                ) @ 3969..4012,
                             ),
-                        ) @ 3934..4016,
+                        ) @ 3932..4012,
                     },
-                ) @ 3924..4016,
+                ) @ 3922..4012,
                 Let(
                     LetStatement {
-                        name: "f10" @ 4026..4029,
+                        name: "f10" @ 4022..4025,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4035..4036,
-                                        ) @ 4035..4036,
+                                            "x" @ 4031..4032,
+                                        ) @ 4031..4032,
                                         Int(
-                                            1 @ 4040..4041,
-                                        ) @ 4040..4041,
-                                    ) @ 4035..4041,
+                                            1 @ 4036..4037,
+                                        ) @ 4036..4037,
+                                    ) @ 4031..4037,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4045..4046,
-                                        ) @ 4045..4046,
+                                            "y" @ 4041..4042,
+                                        ) @ 4041..4042,
                                         Int(
-                                            0 @ 4050..4051,
-                                        ) @ 4050..4051,
-                                    ) @ 4045..4051,
-                                ) @ 4035..4051,
+                                            0 @ 4046..4047,
+                                        ) @ 4046..4047,
+                                    ) @ 4041..4047,
+                                ) @ 4031..4047,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4060..4061,
-                                            ) @ 4060..4061,
+                                                "p" @ 4055..4056,
+                                            ) @ 4055..4056,
                                         ),
-                                    ) @ 4055..4062,
-                                ) @ 4052..4064,
+                                    ) @ 4050..4057,
+                                ) @ 4048..4059,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4079..4084,
+                                                name: "Field" @ 4073..4078,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4085..4091,
+                                                        "gameID" @ 4079..4085,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4085..4091,
-                                                            ) @ 4085..4091,
+                                                                "gameID" @ 4079..4085,
+                                                            ) @ 4079..4085,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4093..4094,
+                                                        "x" @ 4087..4088,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4096..4097,
+                                                                1 @ 4090..4091,
+                                                            ) @ 4090..4091,
+                                                        ),
+                                                    ),
+                                                    (
+                                                        "y" @ 4093..4094,
+                                                        Expression(
+                                                            Int(
+                                                                0 @ 4096..4097,
                                                             ) @ 4096..4097,
                                                         ),
                                                     ),
-                                                    (
-                                                        "y" @ 4099..4100,
-                                                        Expression(
-                                                            Int(
-                                                                0 @ 4102..4103,
-                                                            ) @ 4102..4103,
-                                                        ),
-                                                    ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4107..4108,
+                                                            "p" @ 4101..4102,
                                                             Bind(
-                                                                4110..4111,
+                                                                4104..4105,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4073..4112,
-                                ) @ 4070..4114,
+                                    ) @ 4067..4106,
+                                ) @ 4065..4108,
                             ),
-                        ) @ 4032..4114,
+                        ) @ 4028..4108,
                     },
-                ) @ 4022..4114,
+                ) @ 4018..4108,
                 Let(
                     LetStatement {
-                        name: "f20" @ 4124..4127,
+                        name: "f20" @ 4118..4121,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4133..4134,
-                                        ) @ 4133..4134,
+                                            "x" @ 4127..4128,
+                                        ) @ 4127..4128,
                                         Int(
-                                            2 @ 4138..4139,
-                                        ) @ 4138..4139,
-                                    ) @ 4133..4139,
+                                            2 @ 4132..4133,
+                                        ) @ 4132..4133,
+                                    ) @ 4127..4133,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4143..4144,
-                                        ) @ 4143..4144,
+                                            "y" @ 4137..4138,
+                                        ) @ 4137..4138,
                                         Int(
-                                            0 @ 4148..4149,
-                                        ) @ 4148..4149,
-                                    ) @ 4143..4149,
-                                ) @ 4133..4149,
+                                            0 @ 4142..4143,
+                                        ) @ 4142..4143,
+                                    ) @ 4137..4143,
+                                ) @ 4127..4143,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4158..4159,
-                                            ) @ 4158..4159,
+                                                "p" @ 4151..4152,
+                                            ) @ 4151..4152,
                                         ),
-                                    ) @ 4153..4160,
-                                ) @ 4150..4162,
+                                    ) @ 4146..4153,
+                                ) @ 4144..4155,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4177..4182,
+                                                name: "Field" @ 4169..4174,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4183..4189,
+                                                        "gameID" @ 4175..4181,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4183..4189,
-                                                            ) @ 4183..4189,
+                                                                "gameID" @ 4175..4181,
+                                                            ) @ 4175..4181,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4191..4192,
+                                                        "x" @ 4183..4184,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4194..4195,
-                                                            ) @ 4194..4195,
+                                                                2 @ 4186..4187,
+                                                            ) @ 4186..4187,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4197..4198,
+                                                        "y" @ 4189..4190,
                                                         Expression(
                                                             Int(
-                                                                0 @ 4200..4201,
-                                                            ) @ 4200..4201,
+                                                                0 @ 4192..4193,
+                                                            ) @ 4192..4193,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4205..4206,
+                                                            "p" @ 4197..4198,
                                                             Bind(
-                                                                4208..4209,
+                                                                4200..4201,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4171..4210,
-                                ) @ 4168..4212,
+                                    ) @ 4163..4202,
+                                ) @ 4161..4204,
                             ),
-                        ) @ 4130..4212,
+                        ) @ 4124..4204,
                     },
-                ) @ 4120..4212,
+                ) @ 4114..4204,
                 Let(
                     LetStatement {
-                        name: "f01" @ 4222..4225,
+                        name: "f01" @ 4214..4217,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4231..4232,
-                                        ) @ 4231..4232,
+                                            "x" @ 4223..4224,
+                                        ) @ 4223..4224,
                                         Int(
-                                            0 @ 4236..4237,
-                                        ) @ 4236..4237,
-                                    ) @ 4231..4237,
+                                            0 @ 4228..4229,
+                                        ) @ 4228..4229,
+                                    ) @ 4223..4229,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4241..4242,
-                                        ) @ 4241..4242,
+                                            "y" @ 4233..4234,
+                                        ) @ 4233..4234,
                                         Int(
-                                            1 @ 4246..4247,
-                                        ) @ 4246..4247,
-                                    ) @ 4241..4247,
-                                ) @ 4231..4247,
+                                            1 @ 4238..4239,
+                                        ) @ 4238..4239,
+                                    ) @ 4233..4239,
+                                ) @ 4223..4239,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4256..4257,
-                                            ) @ 4256..4257,
+                                                "p" @ 4247..4248,
+                                            ) @ 4247..4248,
                                         ),
-                                    ) @ 4251..4258,
-                                ) @ 4248..4260,
+                                    ) @ 4242..4249,
+                                ) @ 4240..4251,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4275..4280,
+                                                name: "Field" @ 4265..4270,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4281..4287,
+                                                        "gameID" @ 4271..4277,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4281..4287,
-                                                            ) @ 4281..4287,
+                                                                "gameID" @ 4271..4277,
+                                                            ) @ 4271..4277,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4289..4290,
+                                                        "x" @ 4279..4280,
                                                         Expression(
                                                             Int(
-                                                                0 @ 4292..4293,
-                                                            ) @ 4292..4293,
+                                                                0 @ 4282..4283,
+                                                            ) @ 4282..4283,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4295..4296,
+                                                        "y" @ 4285..4286,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4298..4299,
-                                                            ) @ 4298..4299,
+                                                                1 @ 4288..4289,
+                                                            ) @ 4288..4289,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4303..4304,
+                                                            "p" @ 4293..4294,
                                                             Bind(
-                                                                4306..4307,
+                                                                4296..4297,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4269..4308,
-                                ) @ 4266..4310,
+                                    ) @ 4259..4298,
+                                ) @ 4257..4300,
                             ),
-                        ) @ 4228..4310,
+                        ) @ 4220..4300,
                     },
-                ) @ 4218..4310,
+                ) @ 4210..4300,
                 Let(
                     LetStatement {
-                        name: "f11" @ 4320..4323,
+                        name: "f11" @ 4310..4313,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4329..4330,
+                                            "x" @ 4319..4320,
+                                        ) @ 4319..4320,
+                                        Int(
+                                            1 @ 4324..4325,
+                                        ) @ 4324..4325,
+                                    ) @ 4319..4325,
+                                    Equal(
+                                        Identifier(
+                                            "y" @ 4329..4330,
                                         ) @ 4329..4330,
                                         Int(
                                             1 @ 4334..4335,
                                         ) @ 4334..4335,
                                     ) @ 4329..4335,
-                                    Equal(
-                                        Identifier(
-                                            "y" @ 4339..4340,
-                                        ) @ 4339..4340,
-                                        Int(
-                                            1 @ 4344..4345,
-                                        ) @ 4344..4345,
-                                    ) @ 4339..4345,
-                                ) @ 4329..4345,
+                                ) @ 4319..4335,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4354..4355,
-                                            ) @ 4354..4355,
+                                                "p" @ 4343..4344,
+                                            ) @ 4343..4344,
                                         ),
-                                    ) @ 4349..4356,
-                                ) @ 4346..4358,
+                                    ) @ 4338..4345,
+                                ) @ 4336..4347,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4373..4378,
+                                                name: "Field" @ 4361..4366,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4379..4385,
+                                                        "gameID" @ 4367..4373,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4379..4385,
-                                                            ) @ 4379..4385,
+                                                                "gameID" @ 4367..4373,
+                                                            ) @ 4367..4373,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4387..4388,
+                                                        "x" @ 4375..4376,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4390..4391,
-                                                            ) @ 4390..4391,
+                                                                1 @ 4378..4379,
+                                                            ) @ 4378..4379,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4393..4394,
+                                                        "y" @ 4381..4382,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4396..4397,
-                                                            ) @ 4396..4397,
+                                                                1 @ 4384..4385,
+                                                            ) @ 4384..4385,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4401..4402,
+                                                            "p" @ 4389..4390,
                                                             Bind(
-                                                                4404..4405,
+                                                                4392..4393,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4367..4406,
-                                ) @ 4364..4408,
+                                    ) @ 4355..4394,
+                                ) @ 4353..4396,
                             ),
-                        ) @ 4326..4408,
+                        ) @ 4316..4396,
                     },
-                ) @ 4316..4408,
+                ) @ 4306..4396,
                 Let(
                     LetStatement {
-                        name: "f21" @ 4418..4421,
+                        name: "f21" @ 4406..4409,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4427..4428,
-                                        ) @ 4427..4428,
+                                            "x" @ 4415..4416,
+                                        ) @ 4415..4416,
                                         Int(
-                                            2 @ 4432..4433,
-                                        ) @ 4432..4433,
-                                    ) @ 4427..4433,
+                                            2 @ 4420..4421,
+                                        ) @ 4420..4421,
+                                    ) @ 4415..4421,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4437..4438,
-                                        ) @ 4437..4438,
+                                            "y" @ 4425..4426,
+                                        ) @ 4425..4426,
                                         Int(
-                                            1 @ 4442..4443,
-                                        ) @ 4442..4443,
-                                    ) @ 4437..4443,
-                                ) @ 4427..4443,
+                                            1 @ 4430..4431,
+                                        ) @ 4430..4431,
+                                    ) @ 4425..4431,
+                                ) @ 4415..4431,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4452..4453,
-                                            ) @ 4452..4453,
+                                                "p" @ 4439..4440,
+                                            ) @ 4439..4440,
                                         ),
-                                    ) @ 4447..4454,
-                                ) @ 4444..4456,
+                                    ) @ 4434..4441,
+                                ) @ 4432..4443,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4471..4476,
+                                                name: "Field" @ 4457..4462,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4477..4483,
+                                                        "gameID" @ 4463..4469,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4477..4483,
-                                                            ) @ 4477..4483,
+                                                                "gameID" @ 4463..4469,
+                                                            ) @ 4463..4469,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4485..4486,
+                                                        "x" @ 4471..4472,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4488..4489,
-                                                            ) @ 4488..4489,
+                                                                2 @ 4474..4475,
+                                                            ) @ 4474..4475,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4491..4492,
+                                                        "y" @ 4477..4478,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4494..4495,
-                                                            ) @ 4494..4495,
+                                                                1 @ 4480..4481,
+                                                            ) @ 4480..4481,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4499..4500,
+                                                            "p" @ 4485..4486,
                                                             Bind(
-                                                                4502..4503,
+                                                                4488..4489,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4465..4504,
-                                ) @ 4462..4506,
+                                    ) @ 4451..4490,
+                                ) @ 4449..4492,
                             ),
-                        ) @ 4424..4506,
+                        ) @ 4412..4492,
                     },
-                ) @ 4414..4506,
+                ) @ 4402..4492,
                 Let(
                     LetStatement {
-                        name: "f02" @ 4516..4519,
+                        name: "f02" @ 4502..4505,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4525..4526,
-                                        ) @ 4525..4526,
+                                            "x" @ 4511..4512,
+                                        ) @ 4511..4512,
                                         Int(
-                                            0 @ 4530..4531,
-                                        ) @ 4530..4531,
-                                    ) @ 4525..4531,
+                                            0 @ 4516..4517,
+                                        ) @ 4516..4517,
+                                    ) @ 4511..4517,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4535..4536,
-                                        ) @ 4535..4536,
+                                            "y" @ 4521..4522,
+                                        ) @ 4521..4522,
                                         Int(
-                                            2 @ 4540..4541,
-                                        ) @ 4540..4541,
-                                    ) @ 4535..4541,
-                                ) @ 4525..4541,
+                                            2 @ 4526..4527,
+                                        ) @ 4526..4527,
+                                    ) @ 4521..4527,
+                                ) @ 4511..4527,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4550..4551,
-                                            ) @ 4550..4551,
+                                                "p" @ 4535..4536,
+                                            ) @ 4535..4536,
                                         ),
-                                    ) @ 4545..4552,
-                                ) @ 4542..4554,
+                                    ) @ 4530..4537,
+                                ) @ 4528..4539,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4569..4574,
+                                                name: "Field" @ 4553..4558,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4575..4581,
+                                                        "gameID" @ 4559..4565,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4575..4581,
-                                                            ) @ 4575..4581,
+                                                                "gameID" @ 4559..4565,
+                                                            ) @ 4559..4565,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4583..4584,
+                                                        "x" @ 4567..4568,
                                                         Expression(
                                                             Int(
-                                                                0 @ 4586..4587,
-                                                            ) @ 4586..4587,
+                                                                0 @ 4570..4571,
+                                                            ) @ 4570..4571,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4589..4590,
+                                                        "y" @ 4573..4574,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4592..4593,
-                                                            ) @ 4592..4593,
+                                                                2 @ 4576..4577,
+                                                            ) @ 4576..4577,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4597..4598,
+                                                            "p" @ 4581..4582,
                                                             Bind(
-                                                                4600..4601,
+                                                                4584..4585,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4563..4602,
-                                ) @ 4560..4604,
+                                    ) @ 4547..4586,
+                                ) @ 4545..4588,
                             ),
-                        ) @ 4522..4604,
+                        ) @ 4508..4588,
                     },
-                ) @ 4512..4604,
+                ) @ 4498..4588,
                 Let(
                     LetStatement {
-                        name: "f12" @ 4614..4617,
+                        name: "f12" @ 4598..4601,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4623..4624,
-                                        ) @ 4623..4624,
+                                            "x" @ 4607..4608,
+                                        ) @ 4607..4608,
                                         Int(
-                                            1 @ 4628..4629,
-                                        ) @ 4628..4629,
-                                    ) @ 4623..4629,
+                                            1 @ 4612..4613,
+                                        ) @ 4612..4613,
+                                    ) @ 4607..4613,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4633..4634,
-                                        ) @ 4633..4634,
+                                            "y" @ 4617..4618,
+                                        ) @ 4617..4618,
                                         Int(
-                                            2 @ 4638..4639,
-                                        ) @ 4638..4639,
-                                    ) @ 4633..4639,
-                                ) @ 4623..4639,
+                                            2 @ 4622..4623,
+                                        ) @ 4622..4623,
+                                    ) @ 4617..4623,
+                                ) @ 4607..4623,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4648..4649,
-                                            ) @ 4648..4649,
+                                                "p" @ 4631..4632,
+                                            ) @ 4631..4632,
                                         ),
-                                    ) @ 4643..4650,
-                                ) @ 4640..4652,
+                                    ) @ 4626..4633,
+                                ) @ 4624..4635,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4667..4672,
+                                                name: "Field" @ 4649..4654,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4673..4679,
+                                                        "gameID" @ 4655..4661,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4673..4679,
-                                                            ) @ 4673..4679,
+                                                                "gameID" @ 4655..4661,
+                                                            ) @ 4655..4661,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4681..4682,
+                                                        "x" @ 4663..4664,
                                                         Expression(
                                                             Int(
-                                                                1 @ 4684..4685,
-                                                            ) @ 4684..4685,
+                                                                1 @ 4666..4667,
+                                                            ) @ 4666..4667,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4687..4688,
+                                                        "y" @ 4669..4670,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4690..4691,
-                                                            ) @ 4690..4691,
+                                                                2 @ 4672..4673,
+                                                            ) @ 4672..4673,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4695..4696,
+                                                            "p" @ 4677..4678,
                                                             Bind(
-                                                                4698..4699,
+                                                                4680..4681,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4661..4700,
-                                ) @ 4658..4702,
+                                    ) @ 4643..4682,
+                                ) @ 4641..4684,
                             ),
-                        ) @ 4620..4702,
+                        ) @ 4604..4684,
                     },
-                ) @ 4610..4702,
+                ) @ 4594..4684,
                 Let(
                     LetStatement {
-                        name: "f22" @ 4712..4715,
+                        name: "f22" @ 4694..4697,
                         value: InternalFunction(
                             If(
                                 And(
                                     Equal(
                                         Identifier(
-                                            "x" @ 4721..4722,
-                                        ) @ 4721..4722,
+                                            "x" @ 4703..4704,
+                                        ) @ 4703..4704,
                                         Int(
-                                            2 @ 4726..4727,
-                                        ) @ 4726..4727,
-                                    ) @ 4721..4727,
+                                            2 @ 4708..4709,
+                                        ) @ 4708..4709,
+                                    ) @ 4703..4709,
                                     Equal(
                                         Identifier(
-                                            "y" @ 4731..4732,
-                                        ) @ 4731..4732,
+                                            "y" @ 4713..4714,
+                                        ) @ 4713..4714,
                                         Int(
-                                            2 @ 4736..4737,
-                                        ) @ 4736..4737,
-                                    ) @ 4731..4737,
-                                ) @ 4721..4737,
+                                            2 @ 4718..4719,
+                                        ) @ 4718..4719,
+                                    ) @ 4713..4719,
+                                ) @ 4703..4719,
                                 Block(
                                     [],
                                     Optional(
                                         Some(
                                             Identifier(
-                                                "p" @ 4746..4747,
-                                            ) @ 4746..4747,
+                                                "p" @ 4727..4728,
+                                            ) @ 4727..4728,
                                         ),
-                                    ) @ 4741..4748,
-                                ) @ 4738..4750,
+                                    ) @ 4722..4729,
+                                ) @ 4720..4731,
                                 Block(
                                     [],
                                     InternalFunction(
                                         Query(
                                             FactLiteral {
-                                                name: "Field" @ 4765..4770,
+                                                name: "Field" @ 4745..4750,
                                                 key_fields: [
                                                     (
-                                                        "gameID" @ 4771..4777,
+                                                        "gameID" @ 4751..4757,
                                                         Expression(
                                                             Identifier(
-                                                                "gameID" @ 4771..4777,
-                                                            ) @ 4771..4777,
+                                                                "gameID" @ 4751..4757,
+                                                            ) @ 4751..4757,
                                                         ),
                                                     ),
                                                     (
-                                                        "x" @ 4779..4780,
+                                                        "x" @ 4759..4760,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4782..4783,
-                                                            ) @ 4782..4783,
+                                                                2 @ 4762..4763,
+                                                            ) @ 4762..4763,
                                                         ),
                                                     ),
                                                     (
-                                                        "y" @ 4785..4786,
+                                                        "y" @ 4765..4766,
                                                         Expression(
                                                             Int(
-                                                                2 @ 4788..4789,
-                                                            ) @ 4788..4789,
+                                                                2 @ 4768..4769,
+                                                            ) @ 4768..4769,
                                                         ),
                                                     ),
                                                 ],
                                                 value_fields: Some(
                                                     [
                                                         (
-                                                            "p" @ 4793..4794,
+                                                            "p" @ 4773..4774,
                                                             Bind(
-                                                                4796..4797,
+                                                                4776..4777,
                                                             ),
                                                         ),
                                                     ],
                                                 ),
                                             },
                                         ),
-                                    ) @ 4759..4798,
-                                ) @ 4756..4800,
+                                    ) @ 4739..4778,
+                                ) @ 4737..4780,
                             ),
-                        ) @ 4718..4800,
+                        ) @ 4700..4780,
                     },
-                ) @ 4708..4800,
+                ) @ 4690..4780,
                 Return(
                     ReturnStatement {
                         value: Or(
@@ -2222,221 +2222,221 @@ Policy {
                                                         And(
                                                             Is(
                                                                 Identifier(
-                                                                    "f00" @ 4814..4817,
-                                                                ) @ 4814..4817,
+                                                                    "f00" @ 4794..4797,
+                                                                ) @ 4794..4797,
                                                                 true,
-                                                            ) @ 4814..4825,
+                                                            ) @ 4794..4805,
                                                             Equal(
                                                                 Identifier(
-                                                                    "f00" @ 4829..4832,
-                                                                ) @ 4829..4832,
+                                                                    "f00" @ 4809..4812,
+                                                                ) @ 4809..4812,
                                                                 Identifier(
-                                                                    "f10" @ 4836..4839,
-                                                                ) @ 4836..4839,
-                                                            ) @ 4829..4839,
-                                                        ) @ 4814..4839,
+                                                                    "f10" @ 4816..4819,
+                                                                ) @ 4816..4819,
+                                                            ) @ 4809..4819,
+                                                        ) @ 4794..4819,
                                                         Equal(
                                                             Identifier(
-                                                                "f10" @ 4843..4846,
-                                                            ) @ 4843..4846,
+                                                                "f10" @ 4823..4826,
+                                                            ) @ 4823..4826,
                                                             Identifier(
-                                                                "f20" @ 4850..4853,
-                                                            ) @ 4850..4853,
-                                                        ) @ 4843..4853,
-                                                    ) @ 4814..4853,
+                                                                "f20" @ 4830..4833,
+                                                            ) @ 4830..4833,
+                                                        ) @ 4823..4833,
+                                                    ) @ 4794..4833,
                                                     And(
                                                         And(
                                                             Is(
                                                                 Identifier(
-                                                                    "f01" @ 4870..4873,
-                                                                ) @ 4870..4873,
+                                                                    "f01" @ 4850..4853,
+                                                                ) @ 4850..4853,
                                                                 true,
-                                                            ) @ 4870..4881,
+                                                            ) @ 4850..4861,
                                                             Equal(
                                                                 Identifier(
-                                                                    "f01" @ 4885..4888,
-                                                                ) @ 4885..4888,
+                                                                    "f01" @ 4865..4868,
+                                                                ) @ 4865..4868,
                                                                 Identifier(
-                                                                    "f11" @ 4892..4895,
-                                                                ) @ 4892..4895,
-                                                            ) @ 4885..4895,
-                                                        ) @ 4870..4895,
+                                                                    "f11" @ 4872..4875,
+                                                                ) @ 4872..4875,
+                                                            ) @ 4865..4875,
+                                                        ) @ 4850..4875,
                                                         Equal(
                                                             Identifier(
-                                                                "f11" @ 4899..4902,
-                                                            ) @ 4899..4902,
+                                                                "f11" @ 4879..4882,
+                                                            ) @ 4879..4882,
                                                             Identifier(
-                                                                "f21" @ 4906..4909,
-                                                            ) @ 4906..4909,
-                                                        ) @ 4899..4909,
-                                                    ) @ 4870..4909,
-                                                ) @ 4814..4909,
+                                                                "f21" @ 4886..4889,
+                                                            ) @ 4886..4889,
+                                                        ) @ 4879..4889,
+                                                    ) @ 4850..4889,
+                                                ) @ 4794..4889,
                                                 And(
                                                     And(
                                                         Is(
                                                             Identifier(
-                                                                "f01" @ 4926..4929,
-                                                            ) @ 4926..4929,
+                                                                "f01" @ 4906..4909,
+                                                            ) @ 4906..4909,
                                                             true,
-                                                        ) @ 4926..4937,
+                                                        ) @ 4906..4917,
                                                         Equal(
                                                             Identifier(
-                                                                "f02" @ 4941..4944,
-                                                            ) @ 4941..4944,
+                                                                "f02" @ 4921..4924,
+                                                            ) @ 4921..4924,
                                                             Identifier(
-                                                                "f12" @ 4948..4951,
-                                                            ) @ 4948..4951,
-                                                        ) @ 4941..4951,
-                                                    ) @ 4926..4951,
+                                                                "f12" @ 4928..4931,
+                                                            ) @ 4928..4931,
+                                                        ) @ 4921..4931,
+                                                    ) @ 4906..4931,
                                                     Equal(
                                                         Identifier(
-                                                            "f12" @ 4955..4958,
-                                                        ) @ 4955..4958,
+                                                            "f12" @ 4935..4938,
+                                                        ) @ 4935..4938,
                                                         Identifier(
-                                                            "f22" @ 4962..4965,
-                                                        ) @ 4962..4965,
-                                                    ) @ 4955..4965,
-                                                ) @ 4926..4965,
-                                            ) @ 4814..4965,
+                                                            "f22" @ 4942..4945,
+                                                        ) @ 4942..4945,
+                                                    ) @ 4935..4945,
+                                                ) @ 4906..4945,
+                                            ) @ 4794..4945,
                                             And(
                                                 And(
                                                     Is(
                                                         Identifier(
-                                                            "f00" @ 4982..4985,
-                                                        ) @ 4982..4985,
+                                                            "f00" @ 4962..4965,
+                                                        ) @ 4962..4965,
                                                         true,
-                                                    ) @ 4982..4993,
+                                                    ) @ 4962..4973,
                                                     Equal(
                                                         Identifier(
-                                                            "f00" @ 4997..5000,
-                                                        ) @ 4997..5000,
+                                                            "f00" @ 4977..4980,
+                                                        ) @ 4977..4980,
                                                         Identifier(
-                                                            "f01" @ 5004..5007,
-                                                        ) @ 5004..5007,
-                                                    ) @ 4997..5007,
-                                                ) @ 4982..5007,
+                                                            "f01" @ 4984..4987,
+                                                        ) @ 4984..4987,
+                                                    ) @ 4977..4987,
+                                                ) @ 4962..4987,
                                                 Equal(
                                                     Identifier(
-                                                        "f01" @ 5011..5014,
-                                                    ) @ 5011..5014,
+                                                        "f01" @ 4991..4994,
+                                                    ) @ 4991..4994,
                                                     Identifier(
-                                                        "f02" @ 5018..5021,
-                                                    ) @ 5018..5021,
-                                                ) @ 5011..5021,
-                                            ) @ 4982..5021,
-                                        ) @ 4814..5021,
+                                                        "f02" @ 4998..5001,
+                                                    ) @ 4998..5001,
+                                                ) @ 4991..5001,
+                                            ) @ 4962..5001,
+                                        ) @ 4794..5001,
                                         And(
                                             And(
                                                 Is(
                                                     Identifier(
-                                                        "f10" @ 5038..5041,
-                                                    ) @ 5038..5041,
+                                                        "f10" @ 5018..5021,
+                                                    ) @ 5018..5021,
                                                     true,
-                                                ) @ 5038..5049,
+                                                ) @ 5018..5029,
                                                 Equal(
                                                     Identifier(
-                                                        "f10" @ 5053..5056,
-                                                    ) @ 5053..5056,
+                                                        "f10" @ 5033..5036,
+                                                    ) @ 5033..5036,
                                                     Identifier(
-                                                        "f11" @ 5060..5063,
-                                                    ) @ 5060..5063,
-                                                ) @ 5053..5063,
-                                            ) @ 5038..5063,
+                                                        "f11" @ 5040..5043,
+                                                    ) @ 5040..5043,
+                                                ) @ 5033..5043,
+                                            ) @ 5018..5043,
                                             Equal(
                                                 Identifier(
-                                                    "f11" @ 5067..5070,
-                                                ) @ 5067..5070,
+                                                    "f11" @ 5047..5050,
+                                                ) @ 5047..5050,
                                                 Identifier(
-                                                    "f12" @ 5074..5077,
-                                                ) @ 5074..5077,
-                                            ) @ 5067..5077,
-                                        ) @ 5038..5077,
-                                    ) @ 4814..5077,
+                                                    "f12" @ 5054..5057,
+                                                ) @ 5054..5057,
+                                            ) @ 5047..5057,
+                                        ) @ 5018..5057,
+                                    ) @ 4794..5057,
                                     And(
                                         And(
                                             Is(
                                                 Identifier(
-                                                    "f20" @ 5094..5097,
-                                                ) @ 5094..5097,
+                                                    "f20" @ 5074..5077,
+                                                ) @ 5074..5077,
                                                 true,
-                                            ) @ 5094..5105,
+                                            ) @ 5074..5085,
                                             Equal(
                                                 Identifier(
-                                                    "f20" @ 5109..5112,
-                                                ) @ 5109..5112,
+                                                    "f20" @ 5089..5092,
+                                                ) @ 5089..5092,
                                                 Identifier(
-                                                    "f21" @ 5116..5119,
-                                                ) @ 5116..5119,
-                                            ) @ 5109..5119,
-                                        ) @ 5094..5119,
+                                                    "f21" @ 5096..5099,
+                                                ) @ 5096..5099,
+                                            ) @ 5089..5099,
+                                        ) @ 5074..5099,
                                         Equal(
                                             Identifier(
-                                                "f21" @ 5123..5126,
-                                            ) @ 5123..5126,
+                                                "f21" @ 5103..5106,
+                                            ) @ 5103..5106,
                                             Identifier(
-                                                "f22" @ 5130..5133,
-                                            ) @ 5130..5133,
-                                        ) @ 5123..5133,
-                                    ) @ 5094..5133,
-                                ) @ 4814..5133,
+                                                "f22" @ 5110..5113,
+                                            ) @ 5110..5113,
+                                        ) @ 5103..5113,
+                                    ) @ 5074..5113,
+                                ) @ 4794..5113,
                                 And(
                                     And(
                                         Is(
                                             Identifier(
-                                                "f00" @ 5150..5153,
-                                            ) @ 5150..5153,
+                                                "f00" @ 5130..5133,
+                                            ) @ 5130..5133,
                                             true,
-                                        ) @ 5150..5161,
+                                        ) @ 5130..5141,
                                         Equal(
                                             Identifier(
-                                                "f00" @ 5165..5168,
-                                            ) @ 5165..5168,
+                                                "f00" @ 5145..5148,
+                                            ) @ 5145..5148,
                                             Identifier(
-                                                "f11" @ 5172..5175,
-                                            ) @ 5172..5175,
-                                        ) @ 5165..5175,
-                                    ) @ 5150..5175,
+                                                "f11" @ 5152..5155,
+                                            ) @ 5152..5155,
+                                        ) @ 5145..5155,
+                                    ) @ 5130..5155,
                                     Equal(
                                         Identifier(
-                                            "f11" @ 5179..5182,
-                                        ) @ 5179..5182,
+                                            "f11" @ 5159..5162,
+                                        ) @ 5159..5162,
                                         Identifier(
-                                            "f22" @ 5186..5189,
-                                        ) @ 5186..5189,
-                                    ) @ 5179..5189,
-                                ) @ 5150..5189,
-                            ) @ 4814..5189,
+                                            "f22" @ 5166..5169,
+                                        ) @ 5166..5169,
+                                    ) @ 5159..5169,
+                                ) @ 5130..5169,
+                            ) @ 4794..5169,
                             And(
                                 And(
                                     Is(
                                         Identifier(
-                                            "f20" @ 5206..5209,
-                                        ) @ 5206..5209,
+                                            "f20" @ 5186..5189,
+                                        ) @ 5186..5189,
                                         true,
-                                    ) @ 5206..5217,
+                                    ) @ 5186..5197,
                                     Equal(
                                         Identifier(
-                                            "f20" @ 5221..5224,
-                                        ) @ 5221..5224,
+                                            "f20" @ 5201..5204,
+                                        ) @ 5201..5204,
                                         Identifier(
-                                            "f11" @ 5228..5231,
-                                        ) @ 5228..5231,
-                                    ) @ 5221..5231,
-                                ) @ 5206..5231,
+                                            "f11" @ 5208..5211,
+                                        ) @ 5208..5211,
+                                    ) @ 5201..5211,
+                                ) @ 5186..5211,
                                 Equal(
                                     Identifier(
-                                        "f11" @ 5235..5238,
-                                    ) @ 5235..5238,
+                                        "f11" @ 5215..5218,
+                                    ) @ 5215..5218,
                                     Identifier(
-                                        "f02" @ 5242..5245,
-                                    ) @ 5242..5245,
-                                ) @ 5235..5245,
-                            ) @ 5206..5245,
-                        ) @ 4814..5245,
+                                        "f02" @ 5222..5225,
+                                    ) @ 5222..5225,
+                                ) @ 5215..5225,
+                            ) @ 5186..5225,
+                        ) @ 4794..5225,
                     },
-                ) @ 4806..5246,
+                ) @ 4786..5226,
             ],
-            span: 3855..5249,
+            span: 3853..5229,
         },
     ],
     finish_functions: [
@@ -2486,5 +2486,5 @@ Policy {
         },
     ],
     global_lets: [],
-    text: "---\npolicy-version: 2\n---\n\n```policy\nfact Players[gameID: id]=>{x: id, o: id}\nfact NextPlayer[gameID: id]=>{p: string}\nfact Field[gameID: id, x: int, y: int]=>{p: string}\nfact GameOver[gameID: id]=>{}\n\n// Regular functions can only contain data processing statements, must\n// have a return type, and must return a value\nfunction bounds(v: int) bool {\n    return v >= 0 && v <= 2;\n}\n// finish functions can only be used in finish blocks and can only contain\n// statements valid in finish blocks\nfinish function set_next_player(gameID: id, to_input: string) {\n    update NextPlayer[gameID] to {p: to_input};\n}\n\naction[null] StartGame(profileX: id, profileO: id) {\n    let start_command = Start{\n        ProfileX: profileX,\n        ProfileO: profileO,\n    };\n    publish start_command;\n}\n\neffect GameStart {\n    gameID: id,\n    x: id,\n    o: id,\n}\n\ncommand Start with Base {\n    fields {\n        ProfileX: id,\n        ProfileO: id,\n    }\n    policy(this, envelope) {\n        check ProfileX != ProfileO else test_fail(\"Profiles must be different\");\n        let gameID = envelope.command_id;\n        finish {\n            create PlayerProfile[gameID]=>{x: ProfileX, o: ProfileO};\n            create NextPlayer[gameID]=>{p: \"X\"};\n\n            emit GameStart{\n                gameID,\n                x: ProfileX,\n                o: ProfileO,\n            };\n        }\n    }\n}\n\naction[null] MakeMove(gameID: id, x: int, y: int) {\n    let move_command = Move {\n        gameID,\n        X: x,\n        Y: y,\n    };\n    publish move_command;\n}\n\neffect GameUpdate {\n    gameID: id,\n    player: id,\n    p:      string,\n    X:      int,\n    Y:      int,\n}\n\neffect GameOver {\n    gameID: id,\n    winner: id,\n    p: string,\n}\n\ncommand Move with Base {\n    // phase 0: command field definition\n    fields {\n        gameID: id,\n        X: int,\n        Y: int,\n    }\n    policy(this) {\n        // phase 1: variable definition/checks\n        // These aren't \"variables\" in the procedural sense, they are\n        // set-once constant definitions that can be used in later\n        // expressions.\n        let player = envelope.author_id;\n        // the query expression searches the fact database for facts which\n        // match the signature, returning an Optional containing either all\n        // values marked with ?, or None. The `or` operator unwraps the result\n        // of the query, if it is `Some`, or invokes the test_fail() expression,\n        // which terminates the policy with an error.\n        let res = query PlayerProfile[gameID]=>{x: ?, o: ?} or test_fail();\n        let playerX = res.x;\n        let playerO = res.o;\n        let p = query NextPlayer[gameID]=>{p: ?} or test_fail();\n        // the if expression works like a ternary expression, where both\n        // branches must be specified.\n        let nextp = if p == \"X\" { :\"O\" } else { :\"X\" };\n\n        // Checks are separated here, but they can be interleaved with let\n        // statements.\n        // Defined variables, command fields, and common event fields can\n        // be checked for validity with boolean expressions.\n        check (p == \"X\" && player == playerX) || (p == \"O\" && player == playerO) else test_fail(\"bad state: wrong player\");\n        // functions can be used in any expression\n        check bounds(X) else test_fail(\"X out of bounds\");\n        check bounds(Y) else test_fail(\"Y out of bounds\");\n\n        // phase 2: fact updates and effects\n        // Facts can be created, updated, and destroyed.\n        // Zero or more effects can be generated.\n        // The finish block ends rule evaluation.\n        finish {\n            create Field[gameID, x: X, y: Y]=>{p};\n            set_next_player(gameID, nextp);\n\n            emit GameUpdate{\n                gameID,\n                player,\n                p,\n                X,\n                Y,\n            };\n        }\n    }\n}\n\nfunction game_over(gameID: id, x: int, y: int, p: string) bool {\n    let f00 = if x == 0 && y == 0 { :Some(p) } else { :query Field[gameID, x: 0, y: 0]=>{p: ?} };\n    let f10 = if x == 1 && y == 0 { :Some(p) } else { :query Field[gameID, x: 1, y: 0]=>{p: ?} };\n    let f20 = if x == 2 && y == 0 { :Some(p) } else { :query Field[gameID, x: 2, y: 0]=>{p: ?} };\n    let f01 = if x == 0 && y == 1 { :Some(p) } else { :query Field[gameID, x: 0, y: 1]=>{p: ?} };\n    let f11 = if x == 1 && y == 1 { :Some(p) } else { :query Field[gameID, x: 1, y: 1]=>{p: ?} };\n    let f21 = if x == 2 && y == 1 { :Some(p) } else { :query Field[gameID, x: 2, y: 1]=>{p: ?} };\n    let f02 = if x == 0 && y == 2 { :Some(p) } else { :query Field[gameID, x: 0, y: 2]=>{p: ?} };\n    let f12 = if x == 1 && y == 2 { :Some(p) } else { :query Field[gameID, x: 1, y: 2]=>{p: ?} };\n    let f22 = if x == 2 && y == 2 { :Some(p) } else { :query Field[gameID, x: 2, y: 2]=>{p: ?} };\n    return (f00 is Some && f00 == f10 && f10 == f20) ||\n           (f01 is Some && f01 == f11 && f11 == f21) ||\n           (f01 is Some && f02 == f12 && f12 == f22) ||\n           (f00 is Some && f00 == f01 && f01 == f02) ||\n           (f10 is Some && f10 == f11 && f11 == f12) ||\n           (f20 is Some && f20 == f21 && f21 == f22) ||\n           (f00 is Some && f00 == f11 && f11 == f22) ||\n           (f20 is Some && f20 == f11 && f11 == f02);\n}\n\ncommand Move2 with Base {\n    fields {\n        gameID: id,\n        X: int,\n        Y: int,\n    }\n    policy(this) {\n        let player = envelope.author_id;\n        let players = query PlayerProfile[gameID]=>{x: ?, o: ?} or test_fail();\n        let p = query NextPlayer[gameID]=>{p: ?} or test_fail();\n        let nextp = if p == \"X\" { :\"O\" } else { :\"X\" };\n\n        check !exists GameOver[gameID]=>{} else test_fail(\"game is over\");\n        check bounds(X) else test_fail(\"X invalid\");\n        check bounds(Y) else test_fail(\"Y invalid\");\n        check (p == \"X\" && player == players.x) || (p == \"O\" && player == players.o) else test_fail(\"bad state: wrong player\");\n\n        match game_over(gameID, X, Y, p) {\n            true => {\n                finish {\n                    create Field[gameID, x: X, y: Y]=>{p};\n                    delete NextPlayer[gameID]=>{p};\n                    create GameOver[gameID]=>{};\n                    emit GameOver{\n                        gameID,\n                        winner: player,\n                        p,\n                    };\n                }\n            }\n            false => {\n                finish {\n                    create Field[gameID, x: X, y: Y]=>{p};\n                    set_next_player(gameID, op);\n                    emit GameUpdate{\n                        gameID,\n                        player,\n                        p,\n                        x: X,\n                        y: Y,\n                    };\n                }\n            }\n        }\n    }\n}\n```\n",
+    text: "---\npolicy-version: 2\n---\n\n```policy\nfact Players[gameID: id]=>{x: id, o: id}\nfact NextPlayer[gameID: id]=>{p: string}\nfact Field[gameID: id, x: int, y: int]=>{p: string}\nfact GameOver[gameID: id]=>{}\n\n// Regular functions can only contain data processing statements, must\n// have a return type, and must return a value\nfunction bounds(v: int) bool {\n    return v >= 0 && v <= 2;\n}\n// finish functions can only be used in finish blocks and can only contain\n// statements valid in finish blocks\nfinish function set_next_player(gameID: id, to_input: string) {\n    update NextPlayer[gameID] to {p: to_input};\n}\n\naction[null] StartGame(profileX: id, profileO: id) {\n    let start_command = Start{\n        ProfileX: profileX,\n        ProfileO: profileO,\n    };\n    publish start_command;\n}\n\neffect GameStart {\n    gameID: id,\n    x: id,\n    o: id,\n}\n\ncommand Start with Base {\n    fields {\n        ProfileX: id,\n        ProfileO: id,\n    }\n    policy(this, envelope) {\n        check ProfileX != ProfileO else test_fail(\"Profiles must be different\");\n        let gameID = envelope.command_id;\n        finish {\n            create PlayerProfile[gameID]=>{x: ProfileX, o: ProfileO};\n            create NextPlayer[gameID]=>{p: \"X\"};\n\n            emit GameStart{\n                gameID,\n                x: ProfileX,\n                o: ProfileO,\n            };\n        }\n    }\n}\n\naction[null] MakeMove(gameID: id, x: int, y: int) {\n    let move_command = Move {\n        gameID,\n        X: x,\n        Y: y,\n    };\n    publish move_command;\n}\n\neffect GameUpdate {\n    gameID: id,\n    player: id,\n    p:      string,\n    X:      int,\n    Y:      int,\n}\n\neffect GameOver {\n    gameID: id,\n    winner: id,\n    p: string,\n}\n\ncommand Move with Base {\n    // phase 0: command field definition\n    fields {\n        gameID: id,\n        X: int,\n        Y: int,\n    }\n    policy(this) {\n        // phase 1: variable definition/checks\n        // These aren't \"variables\" in the procedural sense, they are\n        // set-once constant definitions that can be used in later\n        // expressions.\n        let player = envelope.author_id;\n        // the query expression searches the fact database for facts which\n        // match the signature, returning an Optional containing either all\n        // values marked with ?, or None. The `or` operator unwraps the result\n        // of the query, if it is `Some`, or invokes the test_fail() expression,\n        // which terminates the policy with an error.\n        let res = query PlayerProfile[gameID]=>{x: ?, o: ?} or test_fail();\n        let playerX = res.x;\n        let playerO = res.o;\n        let p = query NextPlayer[gameID]=>{p: ?} or test_fail();\n        // the if expression works like a ternary expression, where both\n        // branches must be specified.\n        let nextp = if p == \"X\" { \"O\" } else { \"X\" };\n\n        // Checks are separated here, but they can be interleaved with let\n        // statements.\n        // Defined variables, command fields, and common event fields can\n        // be checked for validity with boolean expressions.\n        check (p == \"X\" && player == playerX) || (p == \"O\" && player == playerO) else test_fail(\"bad state: wrong player\");\n        // functions can be used in any expression\n        check bounds(X) else test_fail(\"X out of bounds\");\n        check bounds(Y) else test_fail(\"Y out of bounds\");\n\n        // phase 2: fact updates and effects\n        // Facts can be created, updated, and destroyed.\n        // Zero or more effects can be generated.\n        // The finish block ends rule evaluation.\n        finish {\n            create Field[gameID, x: X, y: Y]=>{p};\n            set_next_player(gameID, nextp);\n\n            emit GameUpdate{\n                gameID,\n                player,\n                p,\n                X,\n                Y,\n            };\n        }\n    }\n}\n\nfunction game_over(gameID: id, x: int, y: int, p: string) bool {\n    let f00 = if x == 0 && y == 0 { Some(p) } else { query Field[gameID, x: 0, y: 0]=>{p: ?} };\n    let f10 = if x == 1 && y == 0 { Some(p) } else { query Field[gameID, x: 1, y: 0]=>{p: ?} };\n    let f20 = if x == 2 && y == 0 { Some(p) } else { query Field[gameID, x: 2, y: 0]=>{p: ?} };\n    let f01 = if x == 0 && y == 1 { Some(p) } else { query Field[gameID, x: 0, y: 1]=>{p: ?} };\n    let f11 = if x == 1 && y == 1 { Some(p) } else { query Field[gameID, x: 1, y: 1]=>{p: ?} };\n    let f21 = if x == 2 && y == 1 { Some(p) } else { query Field[gameID, x: 2, y: 1]=>{p: ?} };\n    let f02 = if x == 0 && y == 2 { Some(p) } else { query Field[gameID, x: 0, y: 2]=>{p: ?} };\n    let f12 = if x == 1 && y == 2 { Some(p) } else { query Field[gameID, x: 1, y: 2]=>{p: ?} };\n    let f22 = if x == 2 && y == 2 { Some(p) } else { query Field[gameID, x: 2, y: 2]=>{p: ?} };\n    return (f00 is Some && f00 == f10 && f10 == f20) ||\n           (f01 is Some && f01 == f11 && f11 == f21) ||\n           (f01 is Some && f02 == f12 && f12 == f22) ||\n           (f00 is Some && f00 == f01 && f01 == f02) ||\n           (f10 is Some && f10 == f11 && f11 == f12) ||\n           (f20 is Some && f20 == f21 && f21 == f22) ||\n           (f00 is Some && f00 == f11 && f11 == f22) ||\n           (f20 is Some && f20 == f11 && f11 == f02);\n}\n\ncommand Move2 with Base {\n    fields {\n        gameID: id,\n        X: int,\n        Y: int,\n    }\n    policy(this) {\n        let player = envelope.author_id;\n        let players = query PlayerProfile[gameID]=>{x: ?, o: ?} or test_fail();\n        let p = query NextPlayer[gameID]=>{p: ?} or test_fail();\n        let nextp = if p == \"X\" { \"O\" } else { \"X\" };\n\n        check !exists GameOver[gameID]=>{} else test_fail(\"game is over\");\n        check bounds(X) else test_fail(\"X invalid\");\n        check bounds(Y) else test_fail(\"Y invalid\");\n        check (p == \"X\" && player == players.x) || (p == \"O\" && player == players.o) else test_fail(\"bad state: wrong player\");\n\n        match game_over(gameID, X, Y, p) {\n            true => {\n                finish {\n                    create Field[gameID, x: X, y: Y]=>{p};\n                    delete NextPlayer[gameID]=>{p};\n                    create GameOver[gameID]=>{};\n                    emit GameOver{\n                        gameID,\n                        winner: player,\n                        p,\n                    };\n                }\n            }\n            false => {\n                finish {\n                    create Field[gameID, x: X, y: Y]=>{p};\n                    set_next_player(gameID, op);\n                    emit GameUpdate{\n                        gameID,\n                        player,\n                        p,\n                        x: X,\n                        y: Y,\n                    };\n                }\n            }\n        }\n    }\n}\n```\n",
 }
