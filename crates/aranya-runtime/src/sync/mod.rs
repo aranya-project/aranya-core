@@ -29,9 +29,9 @@ pub use requester::SyncRequester;
 use responder::SyncResponseMessage;
 pub use responder::{PeerCache, SyncResponder};
 pub use syncer::{
-    FixedSlots, HeapSlots, IgnoreReason, Inbound, Limits, LimitsBuilder, OutOfSlots, Outbound,
-    OutboundKind, PeerConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots, Syncer, SyncerError,
-    Ticks, Token,
+    FixedSlots, HeapSlots, HelloConfig, IgnoreReason, Inbound, Limits, LimitsBuilder, OutOfSlots,
+    Outbound, OutboundKind, PeerConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots, Syncer,
+    SyncerError, Ticks, Token,
 };
 use wire::{SubscribeResult, SyncHelloType, SyncType};
 

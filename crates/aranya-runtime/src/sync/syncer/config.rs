@@ -1,4 +1,4 @@
-//! Poll configuration and the syncer's limits.
+//! Poll and hello configuration, and the syncer's limits.
 
 use core::time::Duration;
 
@@ -10,6 +10,10 @@ pub struct PeerConfig {
     pub interval: Option<Duration>,
     /// Poll once as soon as registered.
     pub sync_now: bool,
+    /// Poll when this peer sends a hello announcing a head we lack. Pair
+    /// with [`Syncer::hello_subscribe`](super::Syncer::hello_subscribe) so
+    /// the peer sends them.
+    pub sync_on_hello: bool,
 }
 
 impl PeerConfig {
@@ -19,6 +23,7 @@ impl PeerConfig {
         Self {
             interval: Some(interval),
             sync_now: true,
+            sync_on_hello: false,
         }
     }
 
@@ -28,8 +33,20 @@ impl PeerConfig {
         Self {
             interval: None,
             sync_now: true,
+            sync_on_hello: false,
         }
     }
+}
+
+/// Parameters of a hello subscription we request from a peer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HelloConfig {
+    /// Minimum gap between hellos sent because the peer's graph changed.
+    pub graph_change_delay: Duration,
+    /// Lease length; renewed at half-life.
+    pub duration: Duration,
+    /// Cadence of keepalive hellos, sent whether or not the graph changed.
+    pub schedule_delay: Duration,
 }
 
 pub(crate) const DEFAULT_MIN_DELAY: Duration = Duration::from_secs(1);
@@ -87,6 +104,14 @@ impl Limits {
     /// Caps a subscription lifetime at `max_sub_duration`.
     pub(crate) fn clamp_lifetime(&self, d: Duration) -> Duration {
         d.min(self.max_sub_duration)
+    }
+
+    /// When to renew a subscription of `lifetime`: at half-life, floored at
+    /// `min_delay`.
+    pub(crate) fn renew_period(&self, lifetime: Duration) -> Duration {
+        // Dividing by a nonzero constant cannot fail.
+        let half = lifetime.checked_div(2).unwrap_or(lifetime);
+        half.max(self.min_delay)
     }
 
     /// Delay before the next poll attempt after `failures` consecutive
@@ -186,7 +211,8 @@ impl LimitsBuilder {
         self
     }
 
-    /// Ceiling on the lifetime a subscriber may request. Default 365 days.
+    /// Ceiling on every subscription lifetime, inbound or outbound. Default
+    /// 365 days.
     #[must_use]
     pub fn max_sub_duration(mut self, d: Duration) -> Self {
         self.limits.max_sub_duration = d;

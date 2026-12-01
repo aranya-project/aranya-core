@@ -149,11 +149,11 @@ pub mod sync {
 
     #[doc(inline)]
     pub use aranya_runtime::sync::{
-        COMMAND_RESPONSE_MAX, FixedSlots, HeapSlots, HelloNotification, HelloSubscribe,
-        HelloUnsubscribe, IgnoreReason, Inbound, Limits, LimitsBuilder, MAX_SYNC_MESSAGE_SIZE,
-        OutOfSlots, Outbound, OutboundKind, PeerCache, PeerConfig, PollIncoming, PushIncoming,
-        SubscribeIncoming, SubscribeResponse, SyncCommand, SyncContext, SyncError, SyncHeads,
-        SyncHello, SyncIncoming, SyncInstant, SyncRequester, SyncResponder, SyncSlot, SyncSlots,
-        Syncer, SyncerError, Ticks, Token, UnsubscribeIncoming,
+        COMMAND_RESPONSE_MAX, FixedSlots, HeapSlots, HelloConfig, HelloNotification,
+        HelloSubscribe, HelloUnsubscribe, IgnoreReason, Inbound, Limits, LimitsBuilder,
+        MAX_SYNC_MESSAGE_SIZE, OutOfSlots, Outbound, OutboundKind, PeerCache, PeerConfig,
+        PollIncoming, PushIncoming, SubscribeIncoming, SubscribeResponse, SyncCommand, SyncContext,
+        SyncError, SyncHeads, SyncHello, SyncIncoming, SyncInstant, SyncRequester, SyncResponder,
+        SyncSlot, SyncSlots, Syncer, SyncerError, Ticks, Token, UnsubscribeIncoming,
     };
 }
