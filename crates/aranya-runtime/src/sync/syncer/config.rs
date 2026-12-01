@@ -37,8 +37,15 @@ pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 pub(crate) const DEFAULT_MAX_ONE_SHOT_RETRIES: u8 = 3;
 pub(crate) const DEFAULT_MAX_INFLIGHT_POLLS: usize = 8;
+pub(crate) const DEFAULT_MAX_HELLO_SUBS: usize = 64;
+pub(crate) const DEFAULT_MAX_SUB_DURATION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Caps and clamps on syncer state.
+///
+/// Every duration a remote peer supplies is clamped before it can drive a
+/// timer, so remote input cannot stall or flood the machine. Durations are
+/// clamped rather than rejected because the hello protocol has no negative
+/// reply. The subscriber caps bound how many slots remote peers can occupy.
 ///
 /// Build with [`Limits::builder`]; [`Default`] is the all-defaults value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -49,6 +56,8 @@ pub struct Limits {
     pub(crate) max_backoff: Duration,
     pub(crate) max_one_shot_retries: u8,
     pub(crate) max_inflight_polls: usize,
+    pub(crate) max_hello_subs: usize,
+    pub(crate) max_sub_duration: Duration,
 }
 
 impl Limits {
@@ -70,9 +79,14 @@ impl Limits {
         self
     }
 
-    /// Floors a recurring delay at `min_delay`.
+    /// Floors a recurring or debounce delay at `min_delay`.
     pub(crate) fn clamp_delay(&self, d: Duration) -> Duration {
         d.max(self.min_delay)
+    }
+
+    /// Caps a subscription lifetime at `max_sub_duration`.
+    pub(crate) fn clamp_lifetime(&self, d: Duration) -> Duration {
+        d.min(self.max_sub_duration)
     }
 
     /// Delay before the next poll attempt after `failures` consecutive
@@ -103,6 +117,8 @@ impl Default for Limits {
             max_backoff: DEFAULT_MAX_BACKOFF,
             max_one_shot_retries: DEFAULT_MAX_ONE_SHOT_RETRIES,
             max_inflight_polls: DEFAULT_MAX_INFLIGHT_POLLS,
+            max_hello_subs: DEFAULT_MAX_HELLO_SUBS,
+            max_sub_duration: DEFAULT_MAX_SUB_DURATION,
         }
     }
 }
@@ -115,7 +131,8 @@ pub struct LimitsBuilder {
 }
 
 impl LimitsBuilder {
-    /// Floor for every recurring delay; itself floored at 1 ns. Default 1 s.
+    /// Floor for every recurring or debounce delay, local or remote; itself
+    /// floored at 1 ns. Default 1 s.
     #[must_use]
     pub fn min_delay(mut self, d: Duration) -> Self {
         self.limits.min_delay = d;
@@ -158,6 +175,21 @@ impl LimitsBuilder {
     #[must_use]
     pub fn max_inflight_polls(mut self, n: usize) -> Self {
         self.limits.max_inflight_polls = n;
+        self
+    }
+
+    /// Max peers subscribed to our hellos at once, across all graphs.
+    /// Further subscribes are ignored. Default 64.
+    #[must_use]
+    pub fn max_hello_subs(mut self, n: usize) -> Self {
+        self.limits.max_hello_subs = n;
+        self
+    }
+
+    /// Ceiling on the lifetime a subscriber may request. Default 365 days.
+    #[must_use]
+    pub fn max_sub_duration(mut self, d: Duration) -> Self {
+        self.limits.max_sub_duration = d;
         self
     }
 
