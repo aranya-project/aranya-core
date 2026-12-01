@@ -9,7 +9,7 @@ use crate::{
     Address, ClientError, ClientState, RuntimeBuffers,
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
-    sync::{PeerCache, SyncError, SyncIncoming, SyncRequester, SyncResponder},
+    sync::{PeerCache, PollIncoming, SyncError, SyncIncoming, SyncRequester, SyncResponder},
 };
 
 mod config;
@@ -181,6 +181,18 @@ where
         Ok(()) | Err(ClientError::StorageError(StorageError::NoSuchStorage)) => Ok(()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Whether we hold `graph_id`. Any error other than a missing graph is
+/// treated as holding it, so the caller goes on to surface it.
+fn holds_graph<PS: PolicyStore, SP: StorageProvider>(
+    client: &mut ClientState<PS, SP>,
+    graph_id: GraphId,
+) -> bool {
+    !matches!(
+        client.provider().get_storage(graph_id),
+        Err(StorageError::NoSuchStorage)
+    )
 }
 
 /// Answers a poll with a cache that is dropped afterwards, for when the
@@ -463,32 +475,7 @@ where
         R: Csprng,
     {
         match SyncIncoming::decode(data)? {
-            SyncIncoming::Poll(poll) => {
-                // Only a session-opening request names a graph, and the
-                // syncer's polls always open one.
-                let Some(graph_id) = poll.graph_id() else {
-                    return Ok(Inbound::Ignored(IgnoreReason::Unsupported));
-                };
-                // We do not hold the graph: an empty reply says so. Checked
-                // first so a peer cannot make us keep state for any graph id.
-                if let Err(StorageError::NoSuchStorage) = cx.client.provider().get_storage(graph_id)
-                {
-                    return Ok(Inbound::Reply { len: 0 });
-                }
-                let mut responder = SyncResponder::new();
-                responder.receive(poll)?;
-                let len = match self.schedule.cache_or_insert(graph_id, &peer) {
-                    Ok(cache) => responder.poll(
-                        out,
-                        cx.client.provider(),
-                        cache,
-                        &mut cx.buffers.traversal,
-                        cx.rng,
-                    )?,
-                    Err(OutOfSlots) => answer_with_fresh_cache(&mut responder, out, cx)?,
-                };
-                Ok(Inbound::Reply { len })
-            }
+            SyncIncoming::Poll(poll) => self.answer_poll(peer, poll, cx, out),
             SyncIncoming::Subscribe(_)
             | SyncIncoming::Unsubscribe(_)
             | SyncIncoming::Push(_)
@@ -550,6 +537,39 @@ where
     }
 
     // ---- poll ----------------------------------------------------------
+
+    /// Answers `peer`'s poll.
+    fn answer_poll<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, MS>(
+        &mut self,
+        peer: A,
+        poll: PollIncoming,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+        out: &mut [u8],
+    ) -> Result<Inbound, SyncerError> {
+        // Only a session-opening request names a graph, and the syncer's
+        // polls always open one.
+        let Some(graph_id) = poll.graph_id() else {
+            return Ok(Inbound::Ignored(IgnoreReason::Unsupported));
+        };
+        // We do not hold the graph: an empty reply says so. Checked first so
+        // a peer cannot make us keep state for any graph id.
+        if !holds_graph(cx.client, graph_id) {
+            return Ok(Inbound::Reply { len: 0 });
+        }
+        let mut responder = SyncResponder::new();
+        responder.receive(poll)?;
+        let len = match self.schedule.cache_or_insert(graph_id, &peer) {
+            Ok(cache) => responder.poll(
+                out,
+                cx.client.provider(),
+                cache,
+                &mut cx.buffers.traversal,
+                cx.rng,
+            )?,
+            Err(OutOfSlots) => answer_with_fresh_cache(&mut responder, out, cx)?,
+        };
+        Ok(Inbound::Reply { len })
+    }
 
     /// Encodes a poll request to `peer` and marks it in flight.
     fn start_poll<PS, SP, K, R, MS>(
