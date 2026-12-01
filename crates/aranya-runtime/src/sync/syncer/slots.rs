@@ -34,13 +34,40 @@ pub(crate) struct HelloSubscriber<T> {
     pub(crate) debounce: Duration,
     /// Keepalive cadence.
     pub(crate) schedule_delay: Duration,
-    /// When the subscription lapses.
-    pub(crate) expires_at: T,
-    /// When the next hello goes out.
-    pub(crate) next_hello: T,
-    /// A change before this instant waits until it. `None` until the first
-    /// hello, so the first change notifies at once.
-    pub(crate) next_change_allowed: Option<T>,
+    /// When the subscription lapses; `None` if never.
+    pub(crate) expires_at: Option<T>,
+    /// When the next hello goes out; `None` if none is scheduled.
+    pub(crate) next_hello: Option<T>,
+    /// When a local change may bring the next hello forward.
+    pub(crate) change_gate: ChangeGate<T>,
+}
+
+impl<T: Copy + Ord> HelloSubscriber<T> {
+    /// The subscriber's timer: the next hello or the lapse, whichever is
+    /// sooner.
+    pub(crate) fn timer(&self) -> Option<T> {
+        [self.next_hello, self.expires_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Whether the subscription has lapsed at `now`.
+    pub(crate) fn lapsed(&self, now: T) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+}
+
+/// When a local change may bring a subscriber's next hello forward.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum ChangeGate<T> {
+    /// No hello sent yet: a change notifies at once.
+    Open,
+    /// A change waits until this instant.
+    After(T),
+    /// The debounce runs past the clock's range: changes never bring a
+    /// hello forward.
+    Closed,
 }
 
 /// Which timer fired.
@@ -48,6 +75,8 @@ pub(crate) struct HelloSubscriber<T> {
 pub(crate) enum DueKind {
     Poll,
     PollTimeout,
+    /// A hello to a subscriber is due, or its subscription lapsed.
+    Hello,
 }
 
 /// One peer-graph pair's sync state: an entry in the caller-supplied
@@ -124,7 +153,11 @@ impl<A, T> SyncSlot<A, T> {
     where
         T: Copy + Ord,
     {
-        self.poll_timer().into_iter()
+        let hello_sub = self
+            .hello_sub
+            .and_then(|sub| sub.timer())
+            .map(|at| (at, DueKind::Hello));
+        [self.poll_timer(), hello_sub].into_iter().flatten()
     }
 }
 

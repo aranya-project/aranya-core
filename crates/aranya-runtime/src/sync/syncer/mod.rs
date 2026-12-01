@@ -9,7 +9,10 @@ use crate::{
     Address, ClientError, ClientState, RuntimeBuffers,
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
-    sync::{PeerCache, PollIncoming, SyncError, SyncIncoming, SyncRequester, SyncResponder},
+    sync::{
+        HelloNotification, PeerCache, PollIncoming, SyncError, SyncIncoming, SyncRequester,
+        SyncResponder,
+    },
 };
 
 mod config;
@@ -22,7 +25,7 @@ mod tests;
 mod time;
 
 pub use config::{Limits, LimitsBuilder, PeerConfig};
-use schedule::{Due, PollResult, Schedule};
+use schedule::{Action, Due, PollResult, Schedule};
 use slots::Inflight;
 pub use slots::{FixedSlots, HeapSlots, OutOfSlots, SyncSlot, SyncSlots};
 pub use time::{SyncInstant, Ticks};
@@ -33,6 +36,8 @@ pub use time::{SyncInstant, Ticks};
 pub enum OutboundKind {
     /// A poll request. Expects a reply: pass it to [`Syncer::handle_reply`].
     PollRequest,
+    /// A hello notification carrying our current head. No reply.
+    Hello,
 }
 
 impl OutboundKind {
@@ -40,6 +45,7 @@ impl OutboundKind {
     pub fn expects_reply(self) -> bool {
         match self {
             Self::PollRequest => true,
+            Self::Hello => false,
         }
     }
 }
@@ -445,14 +451,15 @@ where
     }
 
     /// Reports that `token`'s message could not be sent, or its reply
-    /// never came. A failed poll backs off. Unknown or stale tokens are
-    /// ignored.
+    /// never came. A failed poll backs off. Failed hellos are not retried:
+    /// the next keepalive covers them. Unknown or stale tokens are ignored.
     pub fn fail(&mut self, token: Token<A>, now: T) {
         match token.kind {
             OutboundKind::PollRequest => {
                 self.schedule
                     .fail_inflight(token.graph_id, &token.peer, token.seq, now);
             }
+            OutboundKind::Hello => {}
         }
     }
 
@@ -486,8 +493,8 @@ where
     /// [`next_deadline`](Self::next_deadline). `out` must hold at least
     /// [`MAX_SYNC_MESSAGE_SIZE`](crate::sync::MAX_SYNC_MESSAGE_SIZE) bytes.
     ///
-    /// An error is also a failed poll for the peer involved and is safe to
-    /// log and continue from.
+    /// An error concerns one message, whose timer has already moved on
+    /// (a failed poll backs off), and is safe to log and continue from.
     pub fn next_outbound<PS, SP, K, R, MS>(
         &mut self,
         now: T,
@@ -499,10 +506,31 @@ where
         SP: StorageProvider,
         R: Csprng,
     {
-        let Some(Due { graph_id, peer }) = self.schedule.next_due(now) else {
+        let Some(Due {
+            graph_id,
+            peer,
+            action,
+        }) = self.schedule.next_due(now)
+        else {
             return Ok(None);
         };
-        self.start_poll(graph_id, peer, now, cx, out).map(Some)
+        let outbound = match action {
+            Action::Poll => self.start_poll(graph_id, peer, now, cx, out)?,
+            Action::Hello => {
+                let head = cx.client.hello_head(graph_id)?;
+                let len = HelloNotification::new(graph_id, head).encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::Hello, len)
+            }
+        };
+        Ok(Some(outbound))
+    }
+
+    /// Wraps an encoded message that expects no reply.
+    fn emit(&mut self, graph_id: GraphId, peer: A, kind: OutboundKind, len: usize) -> Outbound<A> {
+        Outbound {
+            token: self.next_token(graph_id, peer, kind),
+            len,
+        }
     }
 
     /// Applies a message received from `peer`. A reply, if the protocol
