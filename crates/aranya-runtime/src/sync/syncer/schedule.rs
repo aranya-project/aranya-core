@@ -265,6 +265,12 @@ impl<S: SyncSlots> Schedule<S> {
         }
     }
 
+    /// Whether a hello from `peer` should trigger a poll.
+    pub(crate) fn polls_on_hello(&self, graph_id: GraphId, peer: &S::Peer) -> bool {
+        self.slot(graph_id, peer)
+            .is_some_and(|slot| slot.config.sync_on_hello)
+    }
+
     // ---- hello: peers subscribed to us -----------------------------------
 
     /// Subscribes `peer` to our hellos, replacing any earlier subscription.

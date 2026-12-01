@@ -694,3 +694,158 @@ fn hello_subscribe_for_a_graph_we_lack_keeps_no_state() {
     );
     assert_eq!(a.syncer.peers().count(), 0);
 }
+
+fn hello_cfg() -> HelloConfig {
+    HelloConfig {
+        graph_change_delay: secs(5),
+        duration: secs(100),
+        schedule_delay: secs(10),
+    }
+}
+
+/// Polled only when a hello announces something new.
+fn on_hello() -> PeerConfig {
+    PeerConfig {
+        sync_on_hello: true,
+        ..PeerConfig::default()
+    }
+}
+
+/// `sub` polls `publisher` on hello and is subscribed to its hellos.
+fn subscribe_on_hello(net: &mut Net, sub: Peer, publisher: Peer, g: GraphId, now: Ticks) {
+    let node = net.node(sub);
+    node.syncer.add_peer(publisher, g, on_hello(), now).unwrap();
+    node.syncer
+        .hello_subscribe(&publisher, g, hello_cfg(), now)
+        .unwrap();
+    net.settle(now);
+}
+
+#[test]
+fn hello_announcing_a_change_drives_a_poll() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    subscribe_on_hello(&mut net, "b", "a", g, at(0));
+    assert_eq!(net.node("b").sent_of(OutboundKind::HelloSubscribe), 1);
+    assert_eq!(net.node("b").polls_sent(), 0);
+
+    net.node("a").action(g, 100);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    net.settle(at(1));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Hello), 1);
+    net.assert_same_head(g, "a", "b");
+}
+
+#[test]
+fn keepalive_for_a_known_head_does_not_poll() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    subscribe_on_hello(&mut net, "b", "a", g, at(0));
+    // The first keepalive: "b" lacks the graph, so it polls.
+    net.settle(at(10));
+    net.assert_same_head(g, "a", "b");
+    let polls = net.node("b").polls_sent();
+
+    // The next one announces a head "b" already holds.
+    net.settle(at(20));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Hello), 2);
+    assert_eq!(net.node("b").polls_sent(), polls);
+}
+
+#[test]
+fn committing_a_poll_reply_notifies_subscribers() {
+    // "c" hears of "a"'s change through "b", which polls "a".
+    let mut net = Net::new(&["a", "b", "c"]);
+    let g = seeded(&mut net, "a", 2);
+    net.node("b")
+        .syncer
+        .add_peer("a", g, PeerConfig::periodic(secs(30)), at(0))
+        .unwrap();
+    net.settle(at(0));
+    subscribe_on_hello(&mut net, "c", "b", g, at(0));
+
+    net.node("a").action(g, 100);
+    net.settle(at(30));
+    assert_eq!(net.node("b").sent_of(OutboundKind::Hello), 1);
+    net.assert_same_head(g, "a", "c");
+}
+
+#[test]
+fn hello_subscribe_renews_until_unsubscribed() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    subscribe_on_hello(&mut net, "b", "a", g, at(0));
+    // Renewed at half the 100 s lease.
+    assert_eq!(net.node("b").syncer.next_deadline(), Some(at(50)));
+    net.settle(at(50));
+    assert_eq!(net.node("b").sent_of(OutboundKind::HelloSubscribe), 2);
+
+    net.node("b")
+        .syncer
+        .hello_unsubscribe(&"a", g, at(51))
+        .unwrap();
+    net.settle(at(51));
+    assert_eq!(net.node("b").sent_of(OutboundKind::HelloUnsubscribe), 1);
+    assert_eq!(net.node("b").syncer.next_deadline(), None);
+    // "a" stopped sending hellos.
+    let hellos = net.node("a").sent_of(OutboundKind::Hello);
+    net.settle(at(90));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Hello), hellos);
+}
+
+#[test]
+fn hello_from_a_peer_not_polled_on_hello_is_ignored() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    // "b" subscribes but registers "a" for periodic polls only.
+    net.node("b")
+        .syncer
+        .add_peer("a", g, PeerConfig::periodic(secs(1000)), at(0))
+        .unwrap();
+    net.node("b")
+        .syncer
+        .hello_subscribe(&"a", g, hello_cfg(), at(0))
+        .unwrap();
+    net.settle(at(0));
+    net.node("b").got.clear();
+    net.settle(at(10));
+    assert_eq!(
+        net.node("b").got,
+        [Inbound::Ignored(IgnoreReason::NotSubscribed)]
+    );
+}
+
+#[test]
+fn hello_tokens_take_no_reply() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    let b = net.node("b");
+    b.syncer
+        .hello_subscribe(&"a", g, hello_cfg(), at(0))
+        .unwrap();
+    let ob = b.next_outbound(at(0)).unwrap().unwrap();
+    assert_eq!(ob.kind(), OutboundKind::HelloSubscribe);
+    assert!(!ob.expects_reply());
+    assert_eq!(
+        b.handle_reply(ob.token(), &[], at(0)).unwrap(),
+        Inbound::Ignored(IgnoreReason::NoReplyExpected)
+    );
+}
+
+#[test]
+fn failed_hello_subscribe_is_retried_after_backoff() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    net.down.insert("a");
+    net.node("b")
+        .syncer
+        .hello_subscribe(&"a", g, hello_cfg(), at(0))
+        .unwrap();
+    net.settle(at(0));
+    // Retried after the initial backoff (min_delay), not half the lease.
+    assert_eq!(net.node("b").syncer.next_deadline(), Some(at(1)));
+    net.down.clear();
+    net.settle(at(1));
+    assert_eq!(net.node("b").sent_of(OutboundKind::HelloSubscribe), 2);
+    assert_eq!(net.node("b").syncer.next_deadline(), Some(at(51)));
+}
