@@ -167,6 +167,9 @@ pub enum IgnoreReason {
     /// A hello subscribe was refused: the subscriber cap or the slots are
     /// full. The protocol has no reply to say so.
     SubscriberLimit,
+    /// A hello from a peer not registered with
+    /// [`PeerConfig::sync_on_hello`].
+    NotSubscribed,
     /// A message kind the syncer does not handle yet.
     Unsupported,
 }
@@ -278,9 +281,10 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 /// A sans-I/O syncer state machine.
 ///
 /// [`Syncer`] decides when to poll which peer, sends poll requests, commits
-/// what the replies carry, and answers peers' polls. It also sends hellos
-/// to peers subscribed to us, on a keepalive schedule and after each
-/// change. It performs no I/O and
+/// what the replies carry, and answers peers' polls. It also runs the hello
+/// protocol in both directions: it subscribes to peers' hellos and polls
+/// when one announces a head we lack, and it sends hellos to peers
+/// subscribed to us, on a keepalive schedule and after each change. It performs no I/O and
 /// reads no clock: the caller supplies a transport (bytes in, bytes out, a
 /// peer identity per connection), storage (a [`ClientState`] borrowed for
 /// each call via [`SyncContext`]), and the current time (any
@@ -431,8 +435,10 @@ where
     }
 
     /// Forgets `peer`: its polling, its cache, any request in flight (whose
-    /// reply is then ignored as [`IgnoreReason::StaleToken`]), and its
-    /// subscription to our hellos.
+    /// reply is then ignored as [`IgnoreReason::StaleToken`]), and hello
+    /// subscriptions in both directions. No unsubscribe is sent; to tell
+    /// the peer, call [`hello_unsubscribe`](Self::hello_unsubscribe) and
+    /// drain first. Its subscription lapses on its own otherwise.
     pub fn remove_peer(&mut self, peer: &A, graph_id: GraphId) {
         self.schedule.remove_peer(peer, graph_id);
     }
@@ -442,6 +448,33 @@ where
     /// unknown peer is polled once, as with [`PeerConfig::immediate`].
     pub fn sync_now(&mut self, peer: &A, graph_id: GraphId, now: T) -> Result<(), OutOfSlots> {
         self.schedule.sync_now(peer, graph_id, now)
+    }
+
+    /// Subscribes to `peer`'s hellos for `graph_id`. An
+    /// [`OutboundKind::HelloSubscribe`] is due now and is renewed at half
+    /// the lease until [`hello_unsubscribe`](Self::hello_unsubscribe).
+    /// Register the peer with [`PeerConfig::sync_on_hello`] to poll when a
+    /// hello announces something new.
+    pub fn hello_subscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        cfg: HelloConfig,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.hello_subscribe(peer, graph_id, cfg, now)
+    }
+
+    /// Cancels our hello subscription with `peer`: renewals stop and one
+    /// [`OutboundKind::HelloUnsubscribe`] is due now, even if nothing was
+    /// tracked, so teardown is idempotent.
+    pub fn hello_unsubscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.hello_unsubscribe(peer, graph_id, now)
     }
 
     /// Tells the syncer `graph_id` changed outside it, e.g. after
@@ -467,7 +500,7 @@ where
     }
 
     /// Drops all state for `graph_id`: registrations, caches, requests in
-    /// flight, and hello subscribers.
+    /// flight, and hello subscriptions in both directions.
     pub fn remove_graph(&mut self, graph_id: GraphId) {
         self.schedule.remove_graph(graph_id);
     }
@@ -622,10 +655,12 @@ where
                     .remove_hello_subscriber(&peer, unsub.graph_id());
                 Ok(Inbound::Handled)
             }
-            SyncIncoming::Hello(SyncHello::Hello(_))
-            | SyncIncoming::Subscribe(_)
-            | SyncIncoming::Unsubscribe(_)
-            | SyncIncoming::Push(_) => Ok(Inbound::Ignored(IgnoreReason::Unsupported)),
+            SyncIncoming::Hello(SyncHello::Hello(hello)) => {
+                self.receive_hello(peer, &hello, now, cx)
+            }
+            SyncIncoming::Subscribe(_) | SyncIncoming::Unsubscribe(_) | SyncIncoming::Push(_) => {
+                Ok(Inbound::Ignored(IgnoreReason::Unsupported))
+            }
         }
     }
 
@@ -863,5 +898,32 @@ where
             Ok(()) => Inbound::Handled,
             Err(SubscriberLimitReached) => Inbound::Ignored(IgnoreReason::SubscriberLimit),
         }
+    }
+
+    /// Polls `peer` if it is registered to be polled on hello and its hello
+    /// announces a head we lack.
+    fn receive_hello<PS, SP, K, R, MS>(
+        &mut self,
+        peer: A,
+        hello: &HelloNotification,
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+    ) -> Result<Inbound, SyncerError>
+    where
+        PS: PolicyStore,
+        SP: StorageProvider,
+    {
+        let graph_id = hello.graph_id();
+        if !self.schedule.polls_on_hello(graph_id, &peer) {
+            return Ok(Inbound::Ignored(IgnoreReason::NotSubscribed));
+        }
+        if cx.client.should_sync_on_hello(
+            graph_id,
+            hello.head(),
+            &mut cx.buffers.traversal.primary,
+        )? {
+            self.schedule.sync_now(&peer, graph_id, now)?;
+        }
+        Ok(Inbound::Handled)
     }
 }

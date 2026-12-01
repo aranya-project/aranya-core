@@ -139,7 +139,8 @@ pub mod sync {
     //!
     //! [`Syncer`] is the sans-I/O state machine layered above those
     //! primitives. It decides when to poll which peer, commits what the
-    //! replies carry, and answers peers' polls. The caller supplies a
+    //! replies carry, answers peers' polls, and runs the hello protocol in
+    //! both directions. The caller supplies a
     //! transport, storage (via [`SyncContext`]) and the current time (any
     //! [`SyncInstant`]): feed inbound bytes to `handle_incoming`, drain
     //! [`Outbound`] messages from `next_outbound`, hand replies back through
