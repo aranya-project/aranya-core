@@ -3,7 +3,7 @@
 use alloc::collections::BTreeMap;
 use core::time::Duration;
 
-use super::{PeerConfig, SyncInstant};
+use super::{HelloConfig, PeerConfig, SyncInstant};
 use crate::{
     storage::GraphId,
     sync::{PeerCache, SyncRequester},
@@ -70,6 +70,19 @@ pub(crate) enum ChangeGate<T> {
     Closed,
 }
 
+/// A hello subscription we hold, or are tearing down, with a peer.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum HelloRequest<T> {
+    /// Subscribed; a `HelloSubscribe` goes out at `renew_at`, or never if
+    /// `None`.
+    Active {
+        cfg: HelloConfig,
+        renew_at: Option<T>,
+    },
+    /// One `HelloUnsubscribe` goes out at `due`, then the role is dropped.
+    Cancel { due: T },
+}
+
 /// Which timer fired.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DueKind {
@@ -77,13 +90,17 @@ pub(crate) enum DueKind {
     PollTimeout,
     /// A hello to a subscriber is due, or its subscription lapsed.
     Hello,
+    /// Our hello subscription is due to be sent or renewed.
+    HelloSubscribe,
+    /// Our hello unsubscribe is due.
+    HelloUnsubscribe,
 }
 
 /// One peer-graph pair's sync state: an entry in the caller-supplied
 /// [`SyncSlots`].
 ///
-/// A slot holds the pair's poll schedule, the peer's subscription to our
-/// hellos, and the [`PeerCache`] recording what the peer is known to
+/// A slot holds the pair's poll schedule, the hello subscriptions in each
+/// direction, and the [`PeerCache`] recording what the peer is known to
 /// hold. A slot with nothing scheduled and no request in flight is not
 /// polled. The contents are private; [`SyncSlots`]
 /// implementations only construct empty slots ([`new`](Self::new)) and key
@@ -101,6 +118,8 @@ pub struct SyncSlot<A, T> {
     pub(crate) inflight: Option<Inflight<T>>,
     /// The peer subscribed to our hellos.
     pub(crate) hello_sub: Option<HelloSubscriber<T>>,
+    /// We subscribed to the peer's hellos.
+    pub(crate) hello_req: Option<HelloRequest<T>>,
 }
 
 impl<A, T> SyncSlot<A, T> {
@@ -117,6 +136,7 @@ impl<A, T> SyncSlot<A, T> {
             failures: 0,
             inflight: None,
             hello_sub: None,
+            hello_req: None,
         }
     }
 
@@ -157,7 +177,15 @@ impl<A, T> SyncSlot<A, T> {
             .hello_sub
             .and_then(|sub| sub.timer())
             .map(|at| (at, DueKind::Hello));
-        [self.poll_timer(), hello_sub].into_iter().flatten()
+        let hello_req = self.hello_req.and_then(|req| match req {
+            HelloRequest::Active { renew_at, .. } => {
+                renew_at.map(|at| (at, DueKind::HelloSubscribe))
+            }
+            HelloRequest::Cancel { due } => Some((due, DueKind::HelloUnsubscribe)),
+        });
+        [self.poll_timer(), hello_sub, hello_req]
+            .into_iter()
+            .flatten()
     }
 }
 

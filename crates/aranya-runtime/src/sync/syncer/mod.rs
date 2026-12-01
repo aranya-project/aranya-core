@@ -10,8 +10,8 @@ use crate::{
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
     sync::{
-        HelloNotification, HelloSubscribe, PeerCache, PollIncoming, SyncError, SyncHello,
-        SyncIncoming, SyncRequester, SyncResponder,
+        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming, SyncError,
+        SyncHello, SyncIncoming, SyncRequester, SyncResponder,
     },
 };
 
@@ -36,6 +36,10 @@ pub use time::{SyncInstant, Ticks};
 pub enum OutboundKind {
     /// A poll request. Expects a reply: pass it to [`Syncer::handle_reply`].
     PollRequest,
+    /// A request for the peer's hello notifications. No reply.
+    HelloSubscribe,
+    /// Cancels our hello subscription with the peer. No reply.
+    HelloUnsubscribe,
     /// A hello notification carrying our current head. No reply.
     Hello,
 }
@@ -45,7 +49,7 @@ impl OutboundKind {
     pub fn expects_reply(self) -> bool {
         match self {
             Self::PollRequest => true,
-            Self::Hello => false,
+            Self::HelloSubscribe | Self::HelloUnsubscribe | Self::Hello => false,
         }
     }
 }
@@ -483,15 +487,21 @@ where
     }
 
     /// Reports that `token`'s message could not be sent, or its reply
-    /// never came. A failed poll backs off. Failed hellos are not retried:
-    /// the next keepalive covers them. Unknown or stale tokens are ignored.
+    /// never came. A failed poll backs off; a failed hello subscribe is
+    /// retried after the initial backoff. Failed hellos and unsubscribes
+    /// are not retried: the next keepalive or the lease's lapse covers
+    /// them. Unknown or stale tokens are ignored.
     pub fn fail(&mut self, token: Token<A>, now: T) {
         match token.kind {
             OutboundKind::PollRequest => {
                 self.schedule
                     .fail_inflight(token.graph_id, &token.peer, token.seq, now);
             }
-            OutboundKind::Hello => {}
+            OutboundKind::HelloSubscribe => {
+                self.schedule
+                    .hello_subscribe_failed(token.graph_id, &token.peer, now);
+            }
+            OutboundKind::HelloUnsubscribe | OutboundKind::Hello => {}
         }
     }
 
@@ -552,6 +562,20 @@ where
                 let head = cx.client.hello_head(graph_id)?;
                 let len = HelloNotification::new(graph_id, head).encode_to(out)?;
                 self.emit(graph_id, peer, OutboundKind::Hello, len)
+            }
+            Action::HelloSubscribe(cfg) => {
+                let len = HelloSubscribe::new(
+                    graph_id,
+                    cfg.graph_change_delay,
+                    cfg.duration,
+                    cfg.schedule_delay,
+                )
+                .encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::HelloSubscribe, len)
+            }
+            Action::HelloUnsubscribe => {
+                let len = HelloUnsubscribe::new(graph_id).encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::HelloUnsubscribe, len)
             }
         };
         Ok(Some(outbound))
