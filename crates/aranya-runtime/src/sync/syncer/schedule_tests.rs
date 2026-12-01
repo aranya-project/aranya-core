@@ -8,7 +8,8 @@ use aranya_crypto::Rng;
 use proptest::prelude::*;
 
 use super::{
-    FixedSlots, HeapSlots, Limits, OutOfSlots, PeerConfig, SyncInstant as _, SyncSlots, Ticks,
+    FixedSlots, HeapSlots, HelloConfig, Limits, OutOfSlots, PeerConfig, SyncInstant as _,
+    SyncSlots, Ticks,
     schedule::{Action, Due, PollResult, Schedule, SubscriberLimitReached},
     slots::Inflight,
 };
@@ -414,6 +415,67 @@ fn fixed_slots_enforce_capacity() {
 
 // ---- hello ---------------------------------------------------------------
 
+fn hello_cfg(duration: u64) -> HelloConfig {
+    HelloConfig {
+        graph_change_delay: secs(5),
+        duration: secs(duration),
+        schedule_delay: secs(10),
+    }
+}
+
+#[test]
+fn hello_subscribe_is_due_now_and_renews_at_half_life() {
+    let mut s = sched();
+    s.hello_subscribe(&"a", gid(1), hello_cfg(100), at(0))
+        .unwrap();
+    assert_eq!(
+        actions_of(&drain(&mut s, at(0))),
+        [("a", Action::HelloSubscribe(hello_cfg(100)))]
+    );
+    assert_eq!(s.next_deadline(), Some(at(50)));
+    assert_eq!(drain(&mut s, at(50)).len(), 1);
+    assert_eq!(s.next_deadline(), Some(at(100)));
+}
+
+#[test]
+fn hello_unsubscribe_fires_once() {
+    let mut s = sched();
+    s.hello_subscribe(&"a", gid(1), hello_cfg(100), at(0))
+        .unwrap();
+    drain(&mut s, at(0));
+    s.hello_unsubscribe(&"a", gid(1), at(3)).unwrap();
+    assert_eq!(
+        actions_of(&drain(&mut s, at(3))),
+        [("a", Action::HelloUnsubscribe)]
+    );
+    assert_eq!(s.next_deadline(), None);
+}
+
+#[test]
+fn our_hello_config_is_clamped() {
+    let mut s = sched_with(
+        Limits::builder()
+            .min_delay(secs(2))
+            .max_sub_duration(secs(60))
+            .build(),
+    );
+    let cfg = HelloConfig {
+        graph_change_delay: Duration::ZERO,
+        duration: secs(1000),
+        schedule_delay: Duration::ZERO,
+    };
+    s.hello_subscribe(&"a", gid(1), cfg, at(0)).unwrap();
+    let clamped = HelloConfig {
+        graph_change_delay: secs(2),
+        duration: secs(60),
+        schedule_delay: secs(2),
+    };
+    assert_eq!(
+        actions_of(&drain(&mut s, at(0))),
+        [("a", Action::HelloSubscribe(clamped))]
+    );
+}
+
 #[test]
 fn subscriber_gets_keepalives_until_the_lease_lapses() {
     let mut s = sched();
@@ -512,6 +574,44 @@ fn full_slots_refuse_hello_subscribers() {
     );
 }
 
+#[test]
+fn failed_hello_subscribe_retries_after_initial_backoff() {
+    let mut s = sched_with(Limits::builder().initial_backoff(secs(4)).build());
+    s.hello_subscribe(&"a", gid(1), hello_cfg(100), at(0))
+        .unwrap();
+    drain(&mut s, at(0));
+    s.hello_subscribe_failed(gid(1), &"a", at(0));
+    assert_eq!(s.next_deadline(), Some(at(4)));
+    // Nothing to retry once cancelled.
+    s.hello_unsubscribe(&"a", gid(1), at(1)).unwrap();
+    s.hello_subscribe_failed(gid(1), &"a", at(1));
+    assert_eq!(s.next_deadline(), Some(at(1)));
+}
+
+#[test]
+fn polls_and_hellos_share_a_slot() {
+    let mut s = sched();
+    s.add_peer("a", gid(1), PeerConfig::periodic(secs(10)), at(0))
+        .unwrap();
+    s.hello_subscribe(&"a", gid(1), hello_cfg(100), at(0))
+        .unwrap();
+    s.add_hello_subscriber(&"a", gid(1), secs(5), secs(100), secs(10), at(0))
+        .unwrap();
+    assert_eq!(s.slot_count(), 1);
+    // Role order breaks the tie at 0.
+    assert_eq!(
+        actions_of(&drain(&mut s, at(0))),
+        [
+            ("a", Action::Poll),
+            ("a", Action::HelloSubscribe(hello_cfg(100)))
+        ]
+    );
+    assert_eq!(
+        actions_of(&drain(&mut s, at(10))),
+        [("a", Action::Poll), ("a", Action::Hello)]
+    );
+}
+
 #[derive(Clone, Debug)]
 enum Op {
     AddPeer(u8, u8, Option<u64>, bool),
@@ -520,6 +620,9 @@ enum Op {
     PollSent(u8, u8, u64),
     Reply(u8, u8, u8),
     Fail(u8, u8),
+    HelloSubscribe(u8, u8, u64),
+    HelloUnsubscribe(u8, u8),
+    HelloSubFailed(u8, u8),
     AddHelloSub(u8, u8, u64, u64, u64),
     RemoveHelloSub(u8, u8),
     LocalChange(u8),
@@ -544,6 +647,9 @@ fn op_strategy() -> impl Strategy<Value = Op> {
         (peer.clone(), graph.clone(), 1..10u64).prop_map(|(p, g, t)| Op::PollSent(p, g, t)),
         (peer.clone(), graph.clone(), 0..3u8).prop_map(|(p, g, r)| Op::Reply(p, g, r)),
         (peer.clone(), graph.clone()).prop_map(|(p, g)| Op::Fail(p, g)),
+        (peer.clone(), graph.clone(), 0..40u64).prop_map(|(p, g, d)| Op::HelloSubscribe(p, g, d)),
+        (peer.clone(), graph.clone()).prop_map(|(p, g)| Op::HelloUnsubscribe(p, g)),
+        (peer.clone(), graph.clone()).prop_map(|(p, g)| Op::HelloSubFailed(p, g)),
         (peer.clone(), graph.clone(), 0..10u64, 0..40u64, 0..10u64)
             .prop_map(|(p, g, dc, d, sd)| Op::AddHelloSub(p, g, dc, d, sd)),
         (peer, graph.clone()).prop_map(|(p, g)| Op::RemoveHelloSub(p, g)),
@@ -580,6 +686,20 @@ proptest! {
                     }
                 }
                 Op::Fail(p, g) => { s.fail_inflight(gid(g), &PEERS[p as usize], seq, now); }
+                Op::HelloSubscribe(p, g, d) => {
+                    let cfg = HelloConfig {
+                        graph_change_delay: Duration::ZERO,
+                        duration: secs(d),
+                        schedule_delay: Duration::ZERO,
+                    };
+                    s.hello_subscribe(&PEERS[p as usize], gid(g), cfg, now).unwrap();
+                }
+                Op::HelloUnsubscribe(p, g) => {
+                    s.hello_unsubscribe(&PEERS[p as usize], gid(g), now).unwrap();
+                }
+                Op::HelloSubFailed(p, g) => {
+                    s.hello_subscribe_failed(gid(g), &PEERS[p as usize], now);
+                }
                 Op::AddHelloSub(p, g, dc, d, sd) => {
                     // May hit the cap; either way the invariants hold.
                     let _ = s.add_hello_subscriber(

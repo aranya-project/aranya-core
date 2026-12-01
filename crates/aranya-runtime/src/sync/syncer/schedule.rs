@@ -10,8 +10,8 @@
 use core::time::Duration;
 
 use super::{
-    Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
-    slots::{ChangeGate, DueKind, HelloSubscriber, Inflight},
+    HelloConfig, Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
+    slots::{ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight},
 };
 use crate::{
     storage::GraphId,
@@ -33,6 +33,10 @@ pub(crate) enum Action {
     Poll,
     /// A hello notification to a subscriber.
     Hello,
+    /// Our hello subscribe, first or renewal.
+    HelloSubscribe(HelloConfig),
+    /// Our hello unsubscribe.
+    HelloUnsubscribe,
 }
 
 /// A remote hello subscribe was refused: the subscriber cap or the slots
@@ -205,6 +209,59 @@ impl<S: SyncSlots> Schedule<S> {
                 }
             }
             PollResult::Failed => fail_poll(slot, &limits, now),
+        }
+    }
+
+    // ---- hello: our subscriptions -----------------------------------------
+
+    /// Subscribes to `peer`'s hellos; the first `HelloSubscribe` is due now
+    /// and is renewed at half the lease.
+    pub(crate) fn hello_subscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        cfg: HelloConfig,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        let cfg = HelloConfig {
+            graph_change_delay: self.limits.clamp_delay(cfg.graph_change_delay),
+            duration: self.limits.clamp_lifetime(cfg.duration),
+            schedule_delay: self.limits.clamp_delay(cfg.schedule_delay),
+        };
+        self.slots.get_or_insert(graph_id, peer)?.hello_req = Some(HelloRequest::Active {
+            cfg,
+            renew_at: Some(now),
+        });
+        Ok(())
+    }
+
+    /// Cancels our hello subscription with `peer`; one `HelloUnsubscribe`
+    /// is due now, even if none was tracked.
+    pub(crate) fn hello_unsubscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        self.slots.get_or_insert(graph_id, peer)?.hello_req =
+            Some(HelloRequest::Cancel { due: now });
+        Ok(())
+    }
+
+    /// A `HelloSubscribe` could not be sent: retry after the initial
+    /// backoff rather than waiting out half the lease.
+    pub(crate) fn hello_subscribe_failed(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        now: S::Instant,
+    ) {
+        let limits = self.limits;
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req
+        {
+            let retry = limits.backoff(1, Some(limits.renew_period(cfg.duration)));
+            *renew_at = now.checked_add_duration(retry);
         }
     }
 
@@ -405,6 +462,17 @@ impl<S: SyncSlots> Schedule<S> {
                     .map_or(ChangeGate::Closed, ChangeGate::After);
                 sub.next_hello = now.checked_add_duration(sub.schedule_delay);
                 Action::Hello
+            }
+            DueKind::HelloSubscribe => {
+                let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req else {
+                    return None;
+                };
+                *renew_at = now.checked_add_duration(limits.renew_period(cfg.duration));
+                Action::HelloSubscribe(*cfg)
+            }
+            DueKind::HelloUnsubscribe => {
+                slot.hello_req = None;
+                Action::HelloUnsubscribe
             }
         };
         Some(Due {
