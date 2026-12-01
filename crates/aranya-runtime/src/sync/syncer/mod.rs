@@ -27,12 +27,30 @@ use slots::Inflight;
 pub use slots::{FixedSlots, HeapSlots, OutOfSlots, SyncSlot, SyncSlots};
 pub use time::{SyncInstant, Ticks};
 
-/// Opaque handle tying a reply or failure back to the poll request
-/// ([`Outbound`]) it answers. Never travels over the wire.
+/// What an [`Outbound`] message is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutboundKind {
+    /// A poll request. Expects a reply: pass it to [`Syncer::handle_reply`].
+    PollRequest,
+}
+
+impl OutboundKind {
+    /// Whether the peer answers this message on the same connection.
+    pub fn expects_reply(self) -> bool {
+        match self {
+            Self::PollRequest => true,
+        }
+    }
+}
+
+/// Opaque handle tying a reply or failure back to the [`Outbound`] it
+/// answers. Never travels over the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token<A> {
     graph_id: GraphId,
     peer: A,
+    kind: OutboundKind,
     seq: u32,
 }
 
@@ -46,11 +64,17 @@ impl<A> Token<A> {
     pub fn peer(&self) -> &A {
         &self.peer
     }
+
+    /// What the message is.
+    pub fn kind(&self) -> OutboundKind {
+        self.kind
+    }
 }
 
-/// A poll request the caller should send, already encoded into its buffer
-/// by [`Syncer::next_outbound`]. Pass the peer's reply to
-/// [`Syncer::handle_reply`], or report a failure with [`Syncer::fail`].
+/// A message the caller should send, already encoded into its buffer by
+/// [`Syncer::next_outbound`]. If it [`expects_reply`](Self::expects_reply),
+/// pass the peer's reply to [`Syncer::handle_reply`]. Report a message that
+/// could not be sent, or whose reply never came, with [`Syncer::fail`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outbound<A> {
     token: Token<A>,
@@ -66,6 +90,16 @@ impl<A> Outbound<A> {
     /// The graph the message concerns.
     pub fn graph_id(&self) -> GraphId {
         self.token.graph_id
+    }
+
+    /// What the message is.
+    pub fn kind(&self) -> OutboundKind {
+        self.token.kind
+    }
+
+    /// Whether to read a reply and pass it to [`Syncer::handle_reply`].
+    pub fn expects_reply(&self) -> bool {
+        self.token.kind.expects_reply()
     }
 
     /// Bytes written to the output buffer; send `out[..len]`.
@@ -116,6 +150,8 @@ pub enum IgnoreReason {
     /// timed out, was reported failed, was answered already, or its peer
     /// was removed.
     StaleToken,
+    /// The token names a message that expects no reply.
+    NoReplyExpected,
     /// A message kind the syncer does not handle yet.
     Unsupported,
 }
@@ -246,7 +282,14 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///
 ///     // Outbound: send what is due; hand replies and failures back.
 ///     while let Some(ob) = syncer.next_outbound(now, &mut cx, out)? {
-///         match transport.request(ob.peer(), &out[..ob.len()], reply) {
+///         let msg = &out[..ob.len()];
+///         if !ob.expects_reply() {
+///             if transport.send(ob.peer(), msg).is_err() {
+///                 syncer.fail(ob.token(), now);
+///             }
+///             continue;
+///         }
+///         match transport.request(ob.peer(), msg, reply) {
 ///             Ok(n) => { syncer.handle_reply(ob.token(), &reply[..n], now, &mut cx)?; }
 ///             Err(_) => syncer.fail(ob.token(), now),
 ///         }
@@ -401,18 +444,28 @@ where
         self.schedule.next_deadline()
     }
 
-    /// Reports that `token`'s poll request could not be sent or its reply
-    /// never came; the peer backs off. Unknown or stale tokens are ignored.
+    /// Reports that `token`'s message could not be sent, or its reply
+    /// never came. A failed poll backs off. Unknown or stale tokens are
+    /// ignored.
     pub fn fail(&mut self, token: Token<A>, now: T) {
-        self.schedule
-            .fail_inflight(token.graph_id, &token.peer, token.seq, now);
+        match token.kind {
+            OutboundKind::PollRequest => {
+                self.schedule
+                    .fail_inflight(token.graph_id, &token.peer, token.seq, now);
+            }
+        }
     }
 
     /// Wraps: a `seq` only has to differ from the slot's previous request,
     /// not be unique forever.
-    fn next_seq(&mut self) -> u32 {
+    fn next_token(&mut self, graph_id: GraphId, peer: A, kind: OutboundKind) -> Token<A> {
         self.seq = self.seq.wrapping_add(1);
-        self.seq
+        Token {
+            graph_id,
+            peer,
+            kind,
+            seq: self.seq,
+        }
     }
 
     fn reply_deadline(&self, now: T) -> Option<T> {
@@ -506,8 +559,12 @@ where
         let Token {
             graph_id,
             peer,
+            kind,
             seq,
         } = token;
+        if !kind.expects_reply() {
+            return Ok(Inbound::Ignored(IgnoreReason::NoReplyExpected));
+        }
         let Some(mut requester) = self.schedule.take_inflight(graph_id, &peer, seq) else {
             return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
         };
@@ -599,25 +656,18 @@ where
                 return Err(err.into());
             }
         };
-        let seq = self.next_seq();
+        let token = self.next_token(graph_id, peer, OutboundKind::PollRequest);
         let timeout_at = self.reply_deadline(now);
         self.schedule.poll_sent(
             graph_id,
-            &peer,
+            &token.peer,
             Inflight {
                 requester,
-                seq,
+                seq: token.seq,
                 timeout_at,
             },
         );
-        Ok(Outbound {
-            token: Token {
-                graph_id,
-                peer,
-                seq,
-            },
-            len,
-        })
+        Ok(Outbound { token, len })
     }
 
     /// Commits one poll reply and records what it shows the peer holds.

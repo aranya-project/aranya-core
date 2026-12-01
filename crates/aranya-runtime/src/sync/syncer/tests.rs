@@ -44,7 +44,7 @@ struct Node<S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>>
     syncer: Machine<S>,
     out: Vec<u8>,
     /// Every outbound this node emitted: (kind, destination).
-    sent: Vec<Peer>,
+    sent: Vec<(OutboundKind, Peer)>,
     /// Every `Inbound` this node produced for a message or reply.
     got: Vec<Inbound>,
 }
@@ -81,7 +81,7 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
         let ob = self.syncer.next_outbound(now, &mut cx, &mut self.out)?;
         if let Some(ob) = &ob {
             assert!(!ob.is_empty(), "empty outbound");
-            self.sent.push(*ob.peer());
+            self.sent.push((ob.kind(), *ob.peer()));
         }
         Ok(ob)
     }
@@ -144,7 +144,11 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
     }
 
     fn polls_sent(&self) -> usize {
-        self.sent.len()
+        self.sent_of(OutboundKind::PollRequest)
+    }
+
+    fn sent_of(&self, kind: OutboundKind) -> usize {
+        self.sent.iter().filter(|&&(k, _)| k == kind).count()
     }
 }
 
@@ -217,6 +221,9 @@ impl Net {
                     }
                     let bytes = self.nodes[i].out[..ob.len()].to_vec();
                     let reply = self.deliver(src, dst, &bytes);
+                    if !ob.expects_reply() {
+                        continue;
+                    }
                     self.nodes[i]
                         .handle_reply(ob.token(), &reply, now)
                         .expect("handle_reply");
@@ -587,7 +594,7 @@ fn fixed_slots_drive_the_machine() {
 
 #[test]
 fn same_script_yields_the_same_traffic() {
-    fn run() -> Vec<Peer> {
+    fn run() -> Vec<(OutboundKind, Peer)> {
         let mut net = Net::new(&["a", "b", "c"]);
         let g = seeded(&mut net, "a", 5);
         net.node("b")

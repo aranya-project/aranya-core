@@ -178,6 +178,9 @@ where
                     return Err(err);
                 }
             };
+            if !outbound.expects_reply() {
+                continue;
+            }
             let mut cx = SyncContext {
                 client: &mut *client,
                 sink: &mut *sink,
