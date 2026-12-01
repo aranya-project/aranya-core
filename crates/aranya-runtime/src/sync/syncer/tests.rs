@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     MemSpill,
     storage::linear::testing::MemStorageProvider,
-    sync::{MAX_SYNC_MESSAGE_SIZE, SubscribeResponse, SyncIncoming},
+    sync::{HelloUnsubscribe, MAX_SYNC_MESSAGE_SIZE, SubscribeResponse, SyncIncoming},
     testing::protocol::{TestActions, TestPolicyStore, TestSink},
 };
 
@@ -86,7 +86,12 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
         Ok(ob)
     }
 
-    fn handle_incoming(&mut self, peer: Peer, data: &[u8]) -> Result<Inbound, SyncerError> {
+    fn handle_incoming(
+        &mut self,
+        peer: Peer,
+        data: &[u8],
+        now: Ticks,
+    ) -> Result<Inbound, SyncerError> {
         let rng = Rng;
         let mut cx = SyncContext {
             client: &mut self.client,
@@ -97,7 +102,7 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
         };
         let inbound = self
             .syncer
-            .handle_incoming(peer, data, &mut cx, &mut self.out)?;
+            .handle_incoming(peer, data, now, &mut cx, &mut self.out)?;
         self.got.push(inbound);
         Ok(inbound)
     }
@@ -190,10 +195,10 @@ impl Net {
     }
 
     /// Delivers `bytes` from `src` to `dst` and returns the reply bytes.
-    fn deliver(&mut self, src: Peer, dst: Peer, bytes: &[u8]) -> Vec<u8> {
+    fn deliver(&mut self, src: Peer, dst: Peer, bytes: &[u8], now: Ticks) -> Vec<u8> {
         let j = self.idx(dst);
         match self.nodes[j]
-            .handle_incoming(src, bytes)
+            .handle_incoming(src, bytes, now)
             .expect("handle_incoming")
         {
             Inbound::Reply { len } => self.nodes[j].out[..len].to_vec(),
@@ -220,7 +225,7 @@ impl Net {
                         continue;
                     }
                     let bytes = self.nodes[i].out[..ob.len()].to_vec();
-                    let reply = self.deliver(src, dst, &bytes);
+                    let reply = self.deliver(src, dst, &bytes, now);
                     if !ob.expects_reply() {
                         continue;
                     }
@@ -364,7 +369,7 @@ fn polls_to_different_peers_overlap() {
     assert_ne!(second.peer(), first.peer());
     // Replies may come back in either order.
     let bytes = b.out[..second.len()].to_vec();
-    let reply = net.deliver("b", second.peer(), &bytes);
+    let reply = net.deliver("b", second.peer(), &bytes, at(0));
     net.node("b")
         .handle_reply(second.token(), &reply, at(0))
         .unwrap();
@@ -497,7 +502,7 @@ fn full_slots_still_answer_polls() {
         .unwrap();
     let ob = b.next_outbound(at(0)).unwrap().expect("poll");
     let request = b.out[..ob.len()].to_vec();
-    let Inbound::Reply { len } = a.handle_incoming("b", &request).unwrap() else {
+    let Inbound::Reply { len } = a.handle_incoming("b", &request, at(0)).unwrap() else {
         panic!("poll not answered");
     };
     let reply = a.out[..len].to_vec();
@@ -556,12 +561,12 @@ fn unsupported_messages_are_ignored() {
     let mut msg = [0u8; 64];
     let len = SubscribeResponse::Success.encode_to(&mut msg).unwrap();
     // Not a sync message at all.
-    assert!(a.handle_incoming("b", &msg[..len]).is_err());
-    let len = crate::sync::HelloUnsubscribe::new(GraphId::from_bytes([1; 32]))
-        .encode_to(&mut msg)
+    assert!(a.handle_incoming("b", &msg[..len], at(0)).is_err());
+    let len = SyncRequester::new(GraphId::from_bytes([1; 32]), Rng)
+        .unsubscribe(&mut msg)
         .unwrap();
     assert_eq!(
-        a.handle_incoming("b", &msg[..len]).unwrap(),
+        a.handle_incoming("b", &msg[..len], at(0)).unwrap(),
         Inbound::Ignored(IgnoreReason::Unsupported)
     );
 }
@@ -586,7 +591,7 @@ fn fixed_slots_drive_the_machine() {
     // Drive "b" by hand against the network.
     while let Some(ob) = b.next_outbound(at(0)).unwrap() {
         let bytes = b.out[..ob.len()].to_vec();
-        let reply = net.deliver("b", ob.peer(), &bytes);
+        let reply = net.deliver("b", ob.peer(), &bytes, at(0));
         b.handle_reply(ob.token(), &reply, at(0)).unwrap();
     }
     assert_eq!(b.head(g), net.node("a").head(g));
@@ -618,4 +623,74 @@ fn same_script_yields_the_same_traffic() {
         all
     }
     assert_eq!(run(), run());
+}
+
+// ---- hello ---------------------------------------------------------------
+
+/// A `HelloSubscribe` for `g`, as a peer would send it.
+fn hello_subscribe_msg(g: GraphId) -> Vec<u8> {
+    let mut msg = vec![0u8; 128];
+    let len = HelloSubscribe::new(g, secs(5), secs(100), secs(10))
+        .encode_to(&mut msg)
+        .unwrap();
+    msg.truncate(len);
+    msg
+}
+
+#[test]
+fn subscriber_gets_keepalives_and_change_hellos() {
+    let mut net = Net::new(&["a"]);
+    let g = seeded(&mut net, "a", 2);
+    let a = net.node("a");
+    assert_eq!(
+        a.handle_incoming("b", &hello_subscribe_msg(g), at(0))
+            .unwrap(),
+        Inbound::Handled
+    );
+    // The first keepalive is one schedule_delay out.
+    assert_eq!(a.syncer.next_deadline(), Some(at(10)));
+    let ob = a.next_outbound(at(10)).unwrap().expect("keepalive");
+    assert_eq!((ob.kind(), *ob.peer()), (OutboundKind::Hello, "b"));
+    assert!(!ob.expects_reply());
+    assert_eq!(
+        a.handle_reply(ob.token(), &[], at(10)).unwrap(),
+        Inbound::Ignored(IgnoreReason::NoReplyExpected)
+    );
+
+    // A change past the debounce notifies at once.
+    a.action(g, 100);
+    a.syncer.notify_local_change(g, at(16));
+    let ob = a.next_outbound(at(16)).unwrap().expect("change hello");
+    assert_eq!(ob.kind(), OutboundKind::Hello);
+    assert_eq!(a.syncer.next_deadline(), Some(at(26)));
+}
+
+#[test]
+fn hello_unsubscribe_stops_hellos() {
+    let mut net = Net::new(&["a"]);
+    let g = seeded(&mut net, "a", 2);
+    let a = net.node("a");
+    a.handle_incoming("b", &hello_subscribe_msg(g), at(0))
+        .unwrap();
+    let mut msg = [0u8; 64];
+    let len = HelloUnsubscribe::new(g).encode_to(&mut msg).unwrap();
+    assert_eq!(
+        a.handle_incoming("b", &msg[..len], at(1)).unwrap(),
+        Inbound::Handled
+    );
+    assert_eq!(a.syncer.next_deadline(), None);
+}
+
+#[test]
+fn hello_subscribe_for_a_graph_we_lack_keeps_no_state() {
+    let mut a = Node::new("a");
+    let mut msg = [0u8; 128];
+    let len = HelloSubscribe::new(GraphId::from_bytes([1; 32]), secs(1), secs(100), secs(10))
+        .encode_to(&mut msg)
+        .unwrap();
+    assert_eq!(
+        a.handle_incoming("b", &msg[..len], at(0)).unwrap(),
+        Inbound::Ignored(IgnoreReason::UnknownGraph)
+    );
+    assert_eq!(a.syncer.peers().count(), 0);
 }
