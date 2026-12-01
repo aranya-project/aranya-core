@@ -242,7 +242,7 @@ impl<S: SyncSlots> Schedule<S> {
         let polls_allowed = !self.at_inflight_cap();
         self.slots
             .iter()
-            .filter_map(SyncSlot::timer)
+            .flat_map(SyncSlot::timers)
             .filter(|&(_, kind)| polls_allowed || kind != DueKind::Poll)
             .map(|(at, _)| at)
             .min()
@@ -260,22 +260,21 @@ impl<S: SyncSlots> Schedule<S> {
     }
 
     /// Finds the earliest timer at or before `now` that may fire. Slot
-    /// order breaks exact ties.
+    /// order, then the slot's role order, breaks exact ties.
     fn select(&self, now: S::Instant) -> Option<(DueKind, GraphId, S::Peer)> {
         let polls_allowed = !self.at_inflight_cap();
-        let mut best: Option<(S::Instant, DueKind, GraphId, S::Peer)> = None;
+        let mut best: Option<(S::Instant, DueKind, &_)> = None;
         for slot in self.slots.iter() {
-            let Some((at, kind)) = slot.timer() else {
-                continue;
-            };
-            if at > now || (kind == DueKind::Poll && !polls_allowed) {
-                continue;
-            }
-            if best.as_ref().is_none_or(|&(b, ..)| at < b) {
-                best = Some((at, kind, slot.graph_id(), slot.peer().clone()));
+            for (at, kind) in slot.timers() {
+                if at > now || (kind == DueKind::Poll && !polls_allowed) {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|&(b, ..)| at < b) {
+                    best = Some((at, kind, slot));
+                }
             }
         }
-        best.map(|(_, kind, graph_id, peer)| (kind, graph_id, peer))
+        best.map(|(_, kind, slot)| (kind, slot.graph_id(), slot.peer().clone()))
     }
 
     /// Reschedules or clears the fired timer. Returns the poll to send, or

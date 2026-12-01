@@ -1,6 +1,7 @@
 //! Per-peer sync state and the caller-supplied storage it lives in.
 
 use alloc::collections::BTreeMap;
+use core::time::Duration;
 
 use super::{PeerConfig, SyncInstant};
 use crate::{
@@ -26,6 +27,22 @@ pub(crate) struct Inflight<T> {
     pub(crate) timeout_at: Option<T>,
 }
 
+/// A peer that subscribed to our hellos.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct HelloSubscriber<T> {
+    /// Minimum gap between change-triggered hellos.
+    pub(crate) debounce: Duration,
+    /// Keepalive cadence.
+    pub(crate) schedule_delay: Duration,
+    /// When the subscription lapses.
+    pub(crate) expires_at: T,
+    /// When the next hello goes out.
+    pub(crate) next_hello: T,
+    /// A change before this instant waits until it. `None` until the first
+    /// hello, so the first change notifies at once.
+    pub(crate) next_change_allowed: Option<T>,
+}
+
 /// Which timer fired.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DueKind {
@@ -36,9 +53,10 @@ pub(crate) enum DueKind {
 /// One peer-graph pair's sync state: an entry in the caller-supplied
 /// [`SyncSlots`].
 ///
-/// A slot holds the pair's poll schedule and the [`PeerCache`] recording
-/// what the peer is known to hold. A slot with nothing scheduled and no
-/// request in flight is not polled. The contents are private; [`SyncSlots`]
+/// A slot holds the pair's poll schedule, the peer's subscription to our
+/// hellos, and the [`PeerCache`] recording what the peer is known to
+/// hold. A slot with nothing scheduled and no request in flight is not
+/// polled. The contents are private; [`SyncSlots`]
 /// implementations only construct empty slots ([`new`](Self::new)) and key
 /// them by [`graph_id`](Self::graph_id) and [`peer`](Self::peer).
 #[derive(Debug)]
@@ -52,6 +70,8 @@ pub struct SyncSlot<A, T> {
     /// Consecutive failed polls; drives backoff. Reset on success.
     pub(crate) failures: u8,
     pub(crate) inflight: Option<Inflight<T>>,
+    /// The peer subscribed to our hellos.
+    pub(crate) hello_sub: Option<HelloSubscriber<T>>,
 }
 
 impl<A, T> SyncSlot<A, T> {
@@ -67,6 +87,7 @@ impl<A, T> SyncSlot<A, T> {
             next_at: None,
             failures: 0,
             inflight: None,
+            hello_sub: None,
         }
     }
 
@@ -85,9 +106,9 @@ impl<A, T> SyncSlot<A, T> {
         self.inflight.is_some()
     }
 
-    /// The slot's armed timer, if any: the reply timeout while a request is
-    /// in flight, otherwise the next scheduled poll.
-    pub(crate) fn timer(&self) -> Option<(T, DueKind)>
+    /// The poll timer, if armed: the reply timeout while a request is in
+    /// flight, otherwise the next scheduled poll.
+    fn poll_timer(&self) -> Option<(T, DueKind)>
     where
         T: Copy,
     {
@@ -95,6 +116,15 @@ impl<A, T> SyncSlot<A, T> {
             Some(inflight) => inflight.timeout_at.map(|at| (at, DueKind::PollTimeout)),
             None => self.next_at.map(|at| (at, DueKind::Poll)),
         }
+    }
+
+    /// Every armed timer on the slot, one per role, in a fixed order that
+    /// breaks ties between equal deadlines.
+    pub(crate) fn timers(&self) -> impl Iterator<Item = (T, DueKind)>
+    where
+        T: Copy + Ord,
+    {
+        self.poll_timer().into_iter()
     }
 }
 
@@ -106,8 +136,9 @@ impl<A, T> SyncSlot<A, T> {
 /// # Contract
 ///
 /// - At most one slot per `(graph_id, peer)` pair.
-/// - [`iter`](Self::iter) and [`retain`](Self::retain) visit slots in a
-///   stable, deterministic order; equal deadlines fire in visit order.
+/// - [`iter`](Self::iter), [`iter_mut`](Self::iter_mut) and
+///   [`retain`](Self::retain) visit slots in a stable, deterministic
+///   order; equal deadlines fire in visit order.
 /// - [`get_or_insert`](Self::get_or_insert) inserts [`SyncSlot::new`] on a
 ///   miss and fails with [`OutOfSlots`] only when no space remains.
 pub trait SyncSlots {
@@ -143,6 +174,9 @@ pub trait SyncSlots {
 
     /// Visits every slot in the table's stable order.
     fn iter(&self) -> impl Iterator<Item = &SyncSlot<Self::Peer, Self::Instant>>;
+
+    /// Visits every slot mutably, in the same order as [`iter`](Self::iter).
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut SyncSlot<Self::Peer, Self::Instant>>;
 
     /// Removes the slots for which `f` returns `false`.
     fn retain(&mut self, f: impl FnMut(&SyncSlot<Self::Peer, Self::Instant>) -> bool);
@@ -219,6 +253,10 @@ impl<A: Clone + Eq, T: SyncInstant, const N: usize> SyncSlots for FixedSlots<A, 
         self.slots.iter()
     }
 
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut SyncSlot<A, T>> {
+        self.slots.iter_mut()
+    }
+
     fn retain(&mut self, f: impl FnMut(&SyncSlot<A, T>) -> bool) {
         self.slots.retain(f);
     }
@@ -228,8 +266,9 @@ impl<A: Clone + Eq, T: SyncInstant, const N: usize> SyncSlots for FixedSlots<A, 
 /// storage; never [`OutOfSlots`]. Slots are ordered by graph, then peer,
 /// and looked up in logarithmic time.
 ///
-/// Answering a poll creates a slot for the asking peer, but only for a
-/// graph we hold, so the table is bounded by peers × held graphs.
+/// Answering a poll or accepting a hello subscribe creates a slot for the
+/// asking peer, but only for a graph we hold, so the table is bounded by
+/// peers × held graphs.
 #[derive(Debug)]
 pub struct HeapSlots<A, T> {
     graphs: BTreeMap<GraphId, BTreeMap<A, SyncSlot<A, T>>>,
@@ -290,6 +329,10 @@ impl<A: Clone + Ord, T: SyncInstant> SyncSlots for HeapSlots<A, T> {
 
     fn iter(&self) -> impl Iterator<Item = &SyncSlot<A, T>> {
         self.graphs.values().flat_map(BTreeMap::values)
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut SyncSlot<A, T>> {
+        self.graphs.values_mut().flat_map(BTreeMap::values_mut)
     }
 
     fn retain(&mut self, mut f: impl FnMut(&SyncSlot<A, T>) -> bool) {
