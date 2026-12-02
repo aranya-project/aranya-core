@@ -334,43 +334,48 @@ impl<'a> CompileState<'a> {
         name: Ident,
         items: impl IntoIterator<Item = StructItem>,
     ) -> Result<(), CompileError> {
-        // Add explicitly-defined fields and those from struct insertions
-        let mut field_definitions = Vec::new();
+        // Track explicitly-defined fields and those from struct insertions.
+        // Paired with the struct that defines them, for error messages.
+        let mut field_definitions: Vec<(Ident, FieldDefinition)> = Vec::new();
         for item in items {
             match item {
                 StructItem::Field(field) => {
-                    if let Some(existing_field) = field_definitions
+                    if let Some((source, existing_field)) = field_definitions
                         .iter()
-                        .find(|f: &&FieldDefinition| f.name.inner == field.name.inner)
+                        .find(|(_, f)| f.name.inner == field.name.inner)
                     {
                         return Err(self.err(AlreadyDefined::new(
-                            Reference::StructField(name.clone(), field.name.clone()),
-                            Reference::StructField(name, existing_field.name.clone()),
+                            Reference::StructField(name, field.name.clone()),
+                            Reference::StructField(source.clone(), existing_field.name.clone()),
                         )));
                     }
 
-                    field_definitions.push(field);
+                    field_definitions.push((name.clone(), field));
                 }
                 StructItem::StructRef(field_type_ident) => {
                     let other = self.get_struct_def(&field_type_ident)?;
                     for field in other {
-                        if let Some(existing_def) = field_definitions
+                        if let Some((source, existing_def)) = field_definitions
                             .iter()
-                            .find(|f: &&FieldDefinition| f.name.inner == field.name.inner)
+                            .find(|(_, f)| f.name.inner == field.name.inner)
                         {
                             return Err(self.err(AlreadyDefined::new(
-                                Reference::StructField(name.clone(), field.name.clone()),
-                                Reference::StructField(name, existing_def.name.clone()),
+                                Reference::StructField(
+                                    field_type_ident.clone(),
+                                    field.name.clone(),
+                                ),
+                                Reference::StructField(source.clone(), existing_def.name.clone()),
                             )));
                         }
                         // TODO(Steve): We'll likely need a better way to handle complex StructRef nesting.
                         // e.g. Imagine `struct Foo {+Bar, +Bun}` erroring out because `Bun` also has `+Bar`.
                         // Having a the same span for the duplicate field appear in the error could be confusing.
-                        field_definitions.push(field.clone());
+                        field_definitions.push((field_type_ident.clone(), field.clone()));
                     }
                 }
             }
         }
+        let field_definitions: Vec<_> = field_definitions.into_iter().map(|(_, f)| f).collect();
 
         field_definitions
             .iter()

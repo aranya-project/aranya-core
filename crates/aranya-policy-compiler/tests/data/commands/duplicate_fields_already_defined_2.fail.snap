@@ -1,7 +1,0 @@
-error: the name `a` is defined multiple times
-  |
-1 | struct Bar { a: int }
-  |              - defined as field `a` of struct `Foo` previously
-...
-5 |         a: string
-  |         ^ re-defined as field `a` of struct `Foo` here
