@@ -56,6 +56,18 @@ const TEST_SCHEMAS: &[ModuleSchema<'static>] = &[
         ],
         enums: &[],
     },
+    ModuleSchema {
+        name: ident!("structs"),
+        functions: &[],
+        structs: &[ffi::Struct {
+            name: ident!("FFIKey"),
+            fields: &[ffi::Arg {
+                name: ident!("wrapped"),
+                vtype: ffi::Type::Bytes,
+            }],
+        }],
+        enums: &[],
+    },
 ];
 
 const TEST_FLAVORS: &flavor::Flavors = &flavor::Flavors {
