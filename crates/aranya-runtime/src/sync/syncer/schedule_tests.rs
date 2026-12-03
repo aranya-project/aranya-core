@@ -35,6 +35,7 @@ fn secs(n: u64) -> Duration {
 }
 
 fn inflight(graph_id: GraphId, seq: u32, timeout_at: Duration) -> Inflight<Duration> {
+    let timeout_at = Some(timeout_at);
     Inflight {
         requester: SyncRequester::new(graph_id, Rng),
         seq,
@@ -254,6 +255,47 @@ fn backoff_is_capped_by_interval_and_max_backoff() {
     s.poll_finished(gid(1), &"b", PollResult::Failed, secs(0));
     // One-shot: no interval, so max_backoff 150 s caps it.
     assert_eq!(s.next_deadline(), Some(secs(150)));
+}
+
+#[test]
+fn deadline_past_the_clock_never_fires() {
+    let mut s = sched_with(
+        Limits::builder()
+            .initial_backoff(Duration::MAX)
+            .max_backoff(Duration::MAX)
+            .build(),
+    );
+    s.add_peer("a", gid(1), PeerConfig::periodic(Duration::MAX), secs(1))
+        .unwrap();
+    assert_eq!(peers_of(&drain(&mut s, secs(1))), ["a"]);
+    assert_eq!(s.next_deadline(), None);
+
+    s.poll_sent(
+        gid(1),
+        &"a",
+        Inflight {
+            timeout_at: None,
+            ..inflight(gid(1), 1, secs(0))
+        },
+    );
+    assert_eq!(s.next_deadline(), None);
+
+    s.poll_finished(gid(1), &"a", PollResult::Failed, secs(1));
+    assert_eq!(s.next_deadline(), None);
+    assert!(drain(&mut s, secs(2)).is_empty());
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn instant_drain_terminates_when_interval_overflows() {
+    let now = std::time::Instant::now();
+    let mut s: Schedule<Peer, std::time::Instant, HeapSlots<Peer, std::time::Instant>> =
+        Schedule::new(Limits::default(), HeapSlots::new());
+    s.add_peer("a", gid(1), PeerConfig::periodic(Duration::MAX), now)
+        .unwrap();
+    assert_eq!(s.next_due(now).map(|due| due.peer), Some("a"));
+    assert_eq!(s.next_due(now), None);
+    assert_eq!(s.next_deadline(), None);
 }
 
 #[test]

@@ -46,7 +46,7 @@ fn fail_poll<A, T: SyncInstant>(slot: &mut SyncSlot<A, T>, limits: &Limits, now:
         slot.next_at = None;
         return;
     }
-    slot.next_at = Some(now.saturating_add(limits.backoff(slot.failures, slot.config.interval)));
+    slot.next_at = now.checked_add_duration(limits.backoff(slot.failures, slot.config.interval));
 }
 
 #[derive(Debug)]
@@ -98,7 +98,7 @@ where
         let next_at = if config.sync_now {
             Some(now)
         } else {
-            config.interval.map(|iv| now.saturating_add(iv))
+            config.interval.and_then(|iv| now.checked_add_duration(iv))
         };
         let slot = self.slots.get_or_insert(graph_id, &peer)?;
         slot.config = config;
@@ -280,7 +280,10 @@ where
         let slot = self.slots.get_mut(graph_id, &peer)?;
         match kind {
             DueKind::Poll => {
-                slot.next_at = slot.config.interval.map(|iv| now.saturating_add(iv));
+                slot.next_at = slot
+                    .config
+                    .interval
+                    .and_then(|iv| now.checked_add_duration(iv));
                 Some(Due { graph_id, peer })
             }
             DueKind::PollTimeout => {

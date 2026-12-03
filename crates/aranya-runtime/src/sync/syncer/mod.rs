@@ -401,8 +401,8 @@ where
         self.seq
     }
 
-    fn reply_deadline(&self, now: T) -> T {
-        now.saturating_add(self.schedule.limits().reply_timeout)
+    fn reply_deadline(&self, now: T) -> Option<T> {
+        now.checked_add_duration(self.schedule.limits().reply_timeout)
     }
 }
 

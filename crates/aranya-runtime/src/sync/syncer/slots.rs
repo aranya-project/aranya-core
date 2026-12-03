@@ -22,8 +22,8 @@ pub(crate) struct Inflight<T> {
     pub(crate) requester: SyncRequester,
     /// Matches the reply's [`Token`](super::Token) to this request.
     pub(crate) seq: u32,
-    /// When the request counts as failed.
-    pub(crate) timeout_at: T,
+    /// When the request counts as failed; `None` if never.
+    pub(crate) timeout_at: Option<T>,
 }
 
 /// Which timer fired.
@@ -92,7 +92,7 @@ impl<A, T> SyncSlot<A, T> {
         T: Copy,
     {
         match &self.inflight {
-            Some(inflight) => Some((inflight.timeout_at, DueKind::PollTimeout)),
+            Some(inflight) => inflight.timeout_at.map(|at| (at, DueKind::PollTimeout)),
             None => self.next_at.map(|at| (at, DueKind::Poll)),
         }
     }
