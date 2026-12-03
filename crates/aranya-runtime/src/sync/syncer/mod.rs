@@ -25,7 +25,7 @@ pub use config::{Limits, LimitsBuilder, PeerConfig};
 use schedule::{Due, PollResult, Schedule};
 use slots::Inflight;
 pub use slots::{FixedSlots, HeapSlots, OutOfSlots, SyncSlot, SyncSlots};
-pub use time::SyncInstant;
+pub use time::{SyncInstant, Ticks};
 
 /// Opaque handle tying a reply or failure back to the poll request
 /// ([`Outbound`]) it answers. Never travels over the wire.

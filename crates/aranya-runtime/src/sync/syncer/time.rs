@@ -15,10 +15,35 @@ pub trait SyncInstant: Copy + Ord {
     fn checked_add_duration(self, d: Duration) -> Option<Self>;
 }
 
-/// Ticks since an arbitrary epoch.
-impl SyncInstant for Duration {
+/// A [`SyncInstant`] measured as time elapsed since an arbitrary,
+/// caller-chosen epoch: for clocks other than [`std::time::Instant`], such
+/// as an embedded tick counter or a simulation.
+///
+/// A distinct type, so an instant cannot be passed where a [`Duration`] is
+/// expected or the reverse.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ticks(Duration);
+
+impl Ticks {
+    /// The epoch.
+    pub const ZERO: Self = Self(Duration::ZERO);
+
+    /// The instant `elapsed` after the epoch.
+    #[must_use]
+    pub const fn from_epoch(elapsed: Duration) -> Self {
+        Self(elapsed)
+    }
+
+    /// Time elapsed since the epoch.
+    #[must_use]
+    pub const fn since_epoch(self) -> Duration {
+        self.0
+    }
+}
+
+impl SyncInstant for Ticks {
     fn checked_add_duration(self, d: Duration) -> Option<Self> {
-        self.checked_add(d)
+        self.0.checked_add(d).map(Self)
     }
 }
 

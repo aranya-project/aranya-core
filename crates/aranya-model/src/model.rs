@@ -8,7 +8,6 @@ use std::{
     fmt::Debug,
     marker::PhantomData,
     mem,
-    time::Duration,
     vec::Vec,
 };
 
@@ -18,7 +17,7 @@ use aranya_policy_lang::lang::ParseError;
 use aranya_policy_vm::ModuleIoError;
 use aranya_runtime::{
     ClientError, ClientState, CmdId, RuntimeBuffers, StorageProvider, SyncError, Syncer,
-    SyncerError, mem_spill,
+    SyncerError, Ticks, mem_spill,
     policy::{Policy, PolicyError, PolicyStore, Sink, store::testing::NullStore},
     storage::GraphId,
     testing::pull_in_process,
@@ -270,7 +269,7 @@ pub trait ClientFactory {
 
 type ClientGraphIds = BTreeMap<ProxyGraphId, GraphId>;
 /// A client's syncer, which holds its peer caches.
-pub type ModelSyncer = Syncer<ProxyClientId, Duration>;
+pub type ModelSyncer = Syncer<ProxyClientId, Ticks>;
 type Clients<C> = BTreeMap<ProxyClientId, C>;
 
 /// Runtime model.

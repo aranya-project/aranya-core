@@ -12,7 +12,6 @@ use alloc::{
     string::{String, ToString as _},
     vec,
 };
-use core::time::Duration;
 
 use aranya_crypto::Rng;
 use buggy::Bug;
@@ -21,15 +20,15 @@ use crate::{
     ClientState, CmdId, GraphId, MAX_SYNC_MESSAGE_SIZE, RuntimeBuffers, StorageProvider, SyncError,
     mem_spill,
     policy::{PolicyStore, Sink},
-    sync::{Inbound, PeerConfig, SyncContext, Syncer, SyncerError},
+    sync::{Inbound, PeerConfig, SyncContext, Syncer, SyncerError, Ticks},
 };
 
 /// The clock for [`pull_in_process`]. It never advances: every pull is due at
 /// once, and nothing times out.
-pub const IN_PROCESS_NOW: Duration = Duration::ZERO;
+pub const IN_PROCESS_NOW: Ticks = Ticks::ZERO;
 
 /// One side of a [`pull_in_process`]: a peer id, its syncer, and its client.
-pub type Side<'a, A, PS, SP> = (A, &'a mut Syncer<A, Duration>, &'a mut ClientState<PS, SP>);
+pub type Side<'a, A, PS, SP> = (A, &'a mut Syncer<A, Ticks>, &'a mut ClientState<PS, SP>);
 
 /// `requester` pulls `graph_id` from `responder` within one process: each
 /// request goes straight to the responder's syncer and the reply straight

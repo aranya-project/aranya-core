@@ -21,11 +21,9 @@ extern crate aranya_runtime;
 /// growable collection or `std` into it fails to build for this target.
 #[allow(dead_code)]
 fn syncer_builds_without_std() {
-    use core::time::Duration;
+    use aranya_core::sync::{FixedSlots, Syncer, Ticks};
 
-    use aranya_core::sync::{FixedSlots, Syncer};
-
-    let _syncer: Syncer<u8, Duration, FixedSlots<u8, Duration, 4>> =
+    let _syncer: Syncer<u8, Ticks, FixedSlots<u8, Ticks, 4>> =
         Syncer::new_in(FixedSlots::new());
 }
 

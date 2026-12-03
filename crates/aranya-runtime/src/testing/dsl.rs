@@ -56,7 +56,6 @@ use core::{
     cell::RefCell,
     fmt::{self, Display},
     iter,
-    time::Duration,
 };
 #[cfg(any(test, feature = "std"))]
 use std::{env, fs};
@@ -78,7 +77,7 @@ use crate::{
     Storage, StorageError, StorageProvider, SyncError, SyncHello, SyncIncoming, TraversalBuffer,
     mem_spill,
     sync::{
-        SyncRequestMessage, Syncer, SyncerError,
+        SyncRequestMessage, Syncer, SyncerError, Ticks,
         wire::{SyncHelloType, SyncType},
     },
     testing::{
@@ -1696,7 +1695,7 @@ where
 }
 
 /// The DSL's [`Syncer`]: peers are client ids.
-type DslSyncer = Syncer<u64, Duration>;
+type DslSyncer = Syncer<u64, Ticks>;
 
 /// What one [`pull`] moved.
 struct Pulled {

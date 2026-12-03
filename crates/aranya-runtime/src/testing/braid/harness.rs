@@ -16,7 +16,6 @@
 //! [`ClientState`]: crate::ClientState
 
 use alloc::{format, string::String, vec, vec::Vec};
-use core::time::Duration;
 
 use itertools::Itertools as _;
 
@@ -26,7 +25,7 @@ use super::{
     shapes::{ProgParents, chain_clients},
 };
 use crate::{
-    Address, ClientState, CmdId, GraphId, Prior, RuntimeBuffers, StorageProvider, Syncer,
+    Address, ClientState, CmdId, GraphId, Prior, RuntimeBuffers, StorageProvider, Syncer, Ticks,
     command::CommandExt as _,
     mem_spill,
     policy::NullSink,
@@ -151,7 +150,7 @@ impl GraphCommands {
 type Client = ClientState<ProbePolicyStore, MemStorageProvider>;
 type Buffers = RuntimeBuffers<<MemStorageProvider as StorageProvider>::Segment>;
 
-type PeerSyncer = Syncer<usize, Duration>;
+type PeerSyncer = Syncer<usize, Ticks>;
 
 /// Two disjoint `&mut` elements of `items`, for the one sync that borrows
 /// both a requester's and a responder's state.
