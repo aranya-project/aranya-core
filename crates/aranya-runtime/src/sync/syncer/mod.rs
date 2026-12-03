@@ -271,7 +271,7 @@ where
 
 impl<A, T> Syncer<A, T>
 where
-    A: Clone + Eq,
+    A: Clone + Ord,
     T: SyncInstant,
 {
     /// Creates a syncer with [`Limits::default`], backed by [`HeapSlots`].

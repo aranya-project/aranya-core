@@ -1,6 +1,6 @@
 //! Per-peer sync state and the caller-supplied storage it lives in.
 
-use alloc::vec::Vec;
+use alloc::collections::BTreeMap;
 
 use super::{PeerConfig, SyncInstant};
 use crate::{
@@ -148,10 +148,7 @@ pub trait SyncSlots {
     fn retain(&mut self, f: impl FnMut(&SyncSlot<Self::Peer, Self::Instant>) -> bool);
 }
 
-/// Locates `(graph_id, peer)` in a slice of slots.
-///
-/// A linear scan: the table holds one graph and tens of peers in practice,
-/// so ordering it for binary search would cost more than it saves.
+/// Locates `(graph_id, peer)` in a slice of slots by linear scan.
 fn search_slots<A: Eq, T>(slots: &[SyncSlot<A, T>], graph_id: GraphId, peer: &A) -> Option<usize> {
     slots
         .iter()
@@ -228,21 +225,23 @@ impl<A: Clone + Eq, T: SyncInstant, const N: usize> SyncSlots for FixedSlots<A, 
 }
 
 /// [`SyncSlots`] that grow on demand (requires `alloc`), the default
-/// storage; never [`OutOfSlots`]. Slots are kept in insertion order and
-/// looked up by linear scan.
+/// storage; never [`OutOfSlots`]. Slots are ordered by graph, then peer,
+/// and looked up in logarithmic time.
 ///
 /// Answering a poll creates a slot for the asking peer, but only for a
 /// graph we hold, so the table is bounded by peers × held graphs.
 #[derive(Debug)]
 pub struct HeapSlots<A, T> {
-    slots: Vec<SyncSlot<A, T>>,
+    graphs: BTreeMap<GraphId, BTreeMap<A, SyncSlot<A, T>>>,
 }
 
 impl<A, T> HeapSlots<A, T> {
     /// Creates an empty table.
     #[must_use]
     pub const fn new() -> Self {
-        Self { slots: Vec::new() }
+        Self {
+            graphs: BTreeMap::new(),
+        }
     }
 }
 
@@ -252,18 +251,16 @@ impl<A, T> Default for HeapSlots<A, T> {
     }
 }
 
-impl<A: Clone + Eq, T: SyncInstant> SyncSlots for HeapSlots<A, T> {
+impl<A: Clone + Ord, T: SyncInstant> SyncSlots for HeapSlots<A, T> {
     type Peer = A;
     type Instant = T;
 
     fn get(&self, graph_id: GraphId, peer: &A) -> Option<&SyncSlot<A, T>> {
-        let at = search_slots(&self.slots, graph_id, peer)?;
-        self.slots.get(at)
+        self.graphs.get(&graph_id)?.get(peer)
     }
 
     fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut SyncSlot<A, T>> {
-        let at = search_slots(&self.slots, graph_id, peer)?;
-        self.slots.get_mut(at)
+        self.graphs.get_mut(&graph_id)?.get_mut(peer)
     }
 
     fn get_or_insert(
@@ -271,24 +268,34 @@ impl<A: Clone + Eq, T: SyncInstant> SyncSlots for HeapSlots<A, T> {
         graph_id: GraphId,
         peer: &A,
     ) -> Result<&mut SyncSlot<A, T>, OutOfSlots> {
-        if let Some(at) = search_slots(&self.slots, graph_id, peer) {
-            return self.slots.get_mut(at).ok_or(OutOfSlots);
+        let peers = self.graphs.entry(graph_id).or_default();
+        // Looked up first so a hit does not clone `peer`.
+        if peers.contains_key(peer) {
+            return peers.get_mut(peer).ok_or(OutOfSlots);
         }
-        self.slots.push(SyncSlot::new(graph_id, peer.clone()));
-        self.slots.last_mut().ok_or(OutOfSlots)
+        Ok(peers
+            .entry(peer.clone())
+            .or_insert_with(|| SyncSlot::new(graph_id, peer.clone())))
     }
 
     fn remove(&mut self, graph_id: GraphId, peer: &A) {
-        if let Some(at) = search_slots(&self.slots, graph_id, peer) {
-            self.slots.remove(at);
+        let Some(peers) = self.graphs.get_mut(&graph_id) else {
+            return;
+        };
+        peers.remove(peer);
+        if peers.is_empty() {
+            self.graphs.remove(&graph_id);
         }
     }
 
     fn iter(&self) -> impl Iterator<Item = &SyncSlot<A, T>> {
-        self.slots.iter()
+        self.graphs.values().flat_map(BTreeMap::values)
     }
 
-    fn retain(&mut self, f: impl FnMut(&SyncSlot<A, T>) -> bool) {
-        self.slots.retain(f);
+    fn retain(&mut self, mut f: impl FnMut(&SyncSlot<A, T>) -> bool) {
+        self.graphs.retain(|_, peers| {
+            peers.retain(|_, slot| f(slot));
+            !peers.is_empty()
+        });
     }
 }

@@ -47,7 +47,7 @@ pub fn pull_in_process<A, PS, SP, K>(
     mut on_request: impl FnMut(&[u8]),
 ) -> Result<usize, SyncerError>
 where
-    A: Clone + Eq,
+    A: Clone + Ord,
     PS: PolicyStore,
     SP: StorageProvider,
     K: Sink<PS::Effect>,
