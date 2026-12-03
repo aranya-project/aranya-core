@@ -1,6 +1,6 @@
 //! A sans-I/O syncer state machine; see [`Syncer`].
 
-use core::fmt;
+use core::{fmt, marker::PhantomData};
 
 use aranya_crypto::Csprng;
 use buggy::Bug;
@@ -251,8 +251,9 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 /// Per-peer state lives in caller-supplied [`SyncSlots`]: [`HeapSlots`]
 /// grows on demand, [`FixedSlots`] is inline and allocation-free.
 pub struct Syncer<A, T, S = HeapSlots<A, T>> {
-    schedule: Schedule<A, T, S>,
+    schedule: Schedule<S>,
     seq: u32,
+    marker: PhantomData<(A, T)>,
 }
 
 impl<A, T, S> fmt::Debug for Syncer<A, T, S>
@@ -290,7 +291,7 @@ impl<A, T, S> Default for Syncer<A, T, S>
 where
     A: Clone + Eq,
     T: SyncInstant,
-    S: SyncSlots<A, T> + Default,
+    S: SyncSlots<Peer = A, Instant = T> + Default,
 {
     fn default() -> Self {
         Self::new_in(S::default())
@@ -301,7 +302,7 @@ impl<A, T, S> Syncer<A, T, S>
 where
     A: Clone + Eq,
     T: SyncInstant,
-    S: SyncSlots<A, T>,
+    S: SyncSlots<Peer = A, Instant = T>,
 {
     /// Creates a syncer with [`Limits::default`], storing per-peer state in
     /// the caller-supplied `slots`.
@@ -317,6 +318,7 @@ where
         Self {
             schedule: Schedule::new(limits, slots),
             seq: 0,
+            marker: PhantomData,
         }
     }
 
@@ -410,7 +412,7 @@ impl<A, T, S> Syncer<A, T, S>
 where
     A: Clone + Eq,
     T: SyncInstant,
-    S: SyncSlots<A, T>,
+    S: SyncSlots<Peer = A, Instant = T>,
 {
     /// Produces the next due outbound message, encoded into `out`, or `None`
     /// when nothing is due at `now`.

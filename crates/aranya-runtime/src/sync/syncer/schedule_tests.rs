@@ -15,8 +15,8 @@ use super::{
 use crate::{storage::GraphId, sync::SyncRequester};
 
 type Peer = &'static str;
-type Sched = Schedule<Peer, Ticks, HeapSlots<Peer, Ticks>>;
-type FixedSched<const N: usize> = Schedule<Peer, Ticks, FixedSlots<Peer, Ticks, N>>;
+type Sched = Schedule<HeapSlots<Peer, Ticks>>;
+type FixedSched<const N: usize> = Schedule<FixedSlots<Peer, Ticks, N>>;
 
 fn sched() -> Sched {
     Schedule::new(Limits::default(), HeapSlots::new())
@@ -52,8 +52,8 @@ fn inflight(graph_id: GraphId, seq: u32, timeout_at: Ticks) -> Inflight<Ticks> {
 }
 
 /// Drains every due poll, panicking if the drain does not terminate.
-fn drain<S: SyncSlots<Peer, Ticks>>(
-    s: &mut Schedule<Peer, Ticks, S>,
+fn drain<S: SyncSlots<Peer = Peer, Instant = Ticks>>(
+    s: &mut Schedule<S>,
     now: Ticks,
 ) -> Vec<Due<Peer>> {
     let mut dues = Vec::new();
@@ -297,7 +297,7 @@ fn deadline_past_the_clock_never_fires() {
 #[test]
 fn instant_drain_terminates_when_interval_overflows() {
     let now = std::time::Instant::now();
-    let mut s: Schedule<Peer, std::time::Instant, HeapSlots<Peer, std::time::Instant>> =
+    let mut s: Schedule<HeapSlots<Peer, std::time::Instant>> =
         Schedule::new(Limits::default(), HeapSlots::new());
     s.add_peer("a", gid(1), PeerConfig::periodic(Duration::MAX), now)
         .unwrap();

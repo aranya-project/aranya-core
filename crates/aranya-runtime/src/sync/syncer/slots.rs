@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::PeerConfig;
+use super::{PeerConfig, SyncInstant};
 use crate::{
     storage::GraphId,
     sync::{PeerCache, SyncRequester},
@@ -110,32 +110,42 @@ impl<A, T> SyncSlot<A, T> {
 ///   stable, deterministic order; equal deadlines fire in visit order.
 /// - [`get_or_insert`](Self::get_or_insert) inserts [`SyncSlot::new`] on a
 ///   miss and fails with [`OutOfSlots`] only when no space remains.
-pub trait SyncSlots<A, T> {
+pub trait SyncSlots {
+    /// Identifies a peer.
+    type Peer: Clone + Eq;
+    /// The caller's clock.
+    type Instant: SyncInstant;
+
     /// Returns the slot for `(graph_id, peer)`, if present.
-    fn get(&self, graph_id: GraphId, peer: &A) -> Option<&SyncSlot<A, T>>;
+    fn get(
+        &self,
+        graph_id: GraphId,
+        peer: &Self::Peer,
+    ) -> Option<&SyncSlot<Self::Peer, Self::Instant>>;
 
     /// Returns the slot for `(graph_id, peer)` mutably, if present.
-    fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut SyncSlot<A, T>>;
+    fn get_mut(
+        &mut self,
+        graph_id: GraphId,
+        peer: &Self::Peer,
+    ) -> Option<&mut SyncSlot<Self::Peer, Self::Instant>>;
 
     /// Returns the slot for `(graph_id, peer)`, inserting an empty one
     /// ([`SyncSlot::new`]) if absent.
     fn get_or_insert(
         &mut self,
         graph_id: GraphId,
-        peer: &A,
-    ) -> Result<&mut SyncSlot<A, T>, OutOfSlots>;
+        peer: &Self::Peer,
+    ) -> Result<&mut SyncSlot<Self::Peer, Self::Instant>, OutOfSlots>;
 
     /// Removes the slot for `(graph_id, peer)`, if present.
-    fn remove(&mut self, graph_id: GraphId, peer: &A);
+    fn remove(&mut self, graph_id: GraphId, peer: &Self::Peer);
 
     /// Visits every slot in the table's stable order.
-    fn iter<'a>(&'a self) -> impl Iterator<Item = &'a SyncSlot<A, T>>
-    where
-        A: 'a,
-        T: 'a;
+    fn iter(&self) -> impl Iterator<Item = &SyncSlot<Self::Peer, Self::Instant>>;
 
     /// Removes the slots for which `f` returns `false`.
-    fn retain(&mut self, f: impl FnMut(&SyncSlot<A, T>) -> bool);
+    fn retain(&mut self, f: impl FnMut(&SyncSlot<Self::Peer, Self::Instant>) -> bool);
 }
 
 /// Locates `(graph_id, peer)` in a slice of slots.
@@ -174,7 +184,10 @@ impl<A, T, const N: usize> Default for FixedSlots<A, T, N> {
     }
 }
 
-impl<A: Clone + Eq, T, const N: usize> SyncSlots<A, T> for FixedSlots<A, T, N> {
+impl<A: Clone + Eq, T: SyncInstant, const N: usize> SyncSlots for FixedSlots<A, T, N> {
+    type Peer = A;
+    type Instant = T;
+
     fn get(&self, graph_id: GraphId, peer: &A) -> Option<&SyncSlot<A, T>> {
         let at = search_slots(&self.slots, graph_id, peer)?;
         self.slots.get(at)
@@ -205,11 +218,7 @@ impl<A: Clone + Eq, T, const N: usize> SyncSlots<A, T> for FixedSlots<A, T, N> {
         }
     }
 
-    fn iter<'a>(&'a self) -> impl Iterator<Item = &'a SyncSlot<A, T>>
-    where
-        A: 'a,
-        T: 'a,
-    {
+    fn iter(&self) -> impl Iterator<Item = &SyncSlot<A, T>> {
         self.slots.iter()
     }
 
@@ -243,7 +252,10 @@ impl<A, T> Default for HeapSlots<A, T> {
     }
 }
 
-impl<A: Clone + Eq, T> SyncSlots<A, T> for HeapSlots<A, T> {
+impl<A: Clone + Eq, T: SyncInstant> SyncSlots for HeapSlots<A, T> {
+    type Peer = A;
+    type Instant = T;
+
     fn get(&self, graph_id: GraphId, peer: &A) -> Option<&SyncSlot<A, T>> {
         let at = search_slots(&self.slots, graph_id, peer)?;
         self.slots.get(at)
@@ -272,11 +284,7 @@ impl<A: Clone + Eq, T> SyncSlots<A, T> for HeapSlots<A, T> {
         }
     }
 
-    fn iter<'a>(&'a self) -> impl Iterator<Item = &'a SyncSlot<A, T>>
-    where
-        A: 'a,
-        T: 'a,
-    {
+    fn iter(&self) -> impl Iterator<Item = &SyncSlot<A, T>> {
         self.slots.iter()
     }
 

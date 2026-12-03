@@ -36,7 +36,7 @@ fn spill() -> Result<MemSpill, StorageError> {
 }
 
 /// One participant: storage, syncer, and a log of what it sent and got.
-struct Node<S: SyncSlots<Peer, Ticks> = HeapSlots<Peer, Ticks>> {
+struct Node<S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>> {
     name: Peer,
     client: Client,
     sink: TestSink,
@@ -49,7 +49,7 @@ struct Node<S: SyncSlots<Peer, Ticks> = HeapSlots<Peer, Ticks>> {
     got: Vec<Inbound>,
 }
 
-impl<S: SyncSlots<Peer, Ticks>> Node<S> {
+impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
     fn with_syncer(name: Peer, syncer: Machine<S>) -> Self {
         let mut sink = TestSink::new();
         sink.ignore_expectations(true);
