@@ -342,6 +342,11 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
                 command_placement = CommandPlacement::OffGraph;
                 maybe_policy = None;
             }
+            (&FlavorCtx::Finalize { policy }, "finalize", Prior::Single(p)) => {
+                parent_id = p.id;
+                command_placement = CommandPlacement::OnGraphAtOrigin;
+                maybe_policy = Some(policy);
+            }
             (flavor_ctx, flavor_def, head_address) => {
                 // NB: This should only be reachable in these cases:
                 // - You call this method directly with invalid context.
