@@ -288,6 +288,59 @@ where
         F: Spill,
         MS: Fn() -> Result<F, StorageError>,
     {
+        self.inner_action(
+            graph_id,
+            sink,
+            action,
+            FlavorCtx::Basic,
+            buffers,
+            make_spill,
+        )
+    }
+
+    /// Performs a finalize `action`, writing the results to `sink`.
+    ///
+    /// `make_spill` is called whenever collapsing a multi-head graph needs
+    /// byte-addressable overflow storage for an internal braid. See
+    /// [`Self::commit`].
+    pub fn finalize<F, MS>(
+        &mut self,
+        graph_id: GraphId,
+        sink: &mut impl Sink<PS::Effect>,
+        action: <PS::Policy as Policy>::Action<'_>,
+        policy_data: &[u8],
+        buffers: &mut RuntimeBuffers<SP::Segment>,
+        make_spill: MS,
+    ) -> Result<(), ClientError>
+    where
+        F: Spill,
+        MS: Fn() -> Result<F, StorageError>,
+    {
+        self.inner_action(
+            graph_id,
+            sink,
+            action,
+            FlavorCtx::Finalize {
+                policy: policy_data,
+            },
+            buffers,
+            make_spill,
+        )
+    }
+
+    fn inner_action<F, MS>(
+        &mut self,
+        graph_id: GraphId,
+        sink: &mut impl Sink<PS::Effect>,
+        action: <PS::Policy as Policy>::Action<'_>,
+        flavor_ctx: FlavorCtx,
+        buffers: &mut RuntimeBuffers<SP::Segment>,
+        make_spill: MS,
+    ) -> Result<(), ClientError>
+    where
+        F: Spill,
+        MS: Fn() -> Result<F, StorageError>,
+    {
         let seal_ctx = self.seal_ctx.as_ref().ok_or(ClientError::NotAnAuthor)?;
 
         let storage = self.provider.get_storage(graph_id)?;
@@ -312,7 +365,7 @@ where
         // Must checkpoint once we add action transactions.
 
         sink.begin();
-        match policy.call_action(action, &mut perspective, sink, seal_ctx, FlavorCtx::Basic) {
+        match policy.call_action(action, &mut perspective, sink, seal_ctx, flavor_ctx) {
             Ok(()) => {
                 let segment = storage.write(perspective)?;
                 let new_head = LocatedAddress {

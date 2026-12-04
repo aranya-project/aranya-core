@@ -212,6 +212,7 @@ pub enum FlavorCtx<'a> {
     Init { policy: &'a [u8] },
     Basic,
     Ephemeral,
+    Finalize { policy: &'a [u8] },
 }
 
 mod impls {
