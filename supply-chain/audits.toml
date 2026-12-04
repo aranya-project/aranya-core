@@ -42,6 +42,11 @@ who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-deploy"
 delta = "0.4.5 -> 0.4.6"
 
+[[audits.curve25519-dalek]]
+who = "Jonathan Dygert <jdygert@spideroak.com>"
+criteria = "safe-to-deploy"
+delta = "5.0.0 -> 5.1.0"
+
 [[audits.deranged]]
 who = "Steve Sweetney <ssweetney@spideroak.com>"
 criteria = "safe-to-deploy"
