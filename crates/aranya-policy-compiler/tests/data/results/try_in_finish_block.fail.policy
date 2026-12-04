@@ -1,7 +1,7 @@
 fact F[k: int]=>{v: int}
 
 function may_fail(x: int) result[int, string] {
-    return Err("nope")
+    return Err("nope");
 }
 
 command Work with StubBase {
@@ -10,7 +10,7 @@ command Work with StubBase {
     }
     policy(this) {
         finish {
-            create F[k: 1]=>{v: may_fail(2)?}
+            create F[k: 1]=>{v: may_fail(2)?};
         }
     }
 }

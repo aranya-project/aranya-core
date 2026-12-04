@@ -1,6 +1,6 @@
 error: unknown error
   |
 6 | /         finish {
-7 | |             delete Blah[]
+7 | |             delete Blah[];
 8 | |         } // finish must be the last statement in policy
   | |_________^ `finish` must be the last statement in the block

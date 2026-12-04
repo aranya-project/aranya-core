@@ -3,8 +3,8 @@ command test with StubBase {
     fields {}
     policy(this) {
         finish {
-            create Foo[i: 1]=>{a: ""}
-            delete Foo[i: 1]=>{a: ""}
+            create Foo[i: 1]=>{a: ""};
+            delete Foo[i: 1]=>{a: ""};
         }
     }
 }

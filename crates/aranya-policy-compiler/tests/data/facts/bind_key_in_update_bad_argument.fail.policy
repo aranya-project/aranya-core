@@ -3,7 +3,7 @@ command C with StubBase {
     fields {}
     policy(this) {
         finish {
-            update F[i:?] => {} to {}
+            update F[i:?] => {} to {};
         }
     }
 }

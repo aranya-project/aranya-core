@@ -4,7 +4,7 @@ command CreateBindKey with StubBase {
     fields {}
     policy(this) {
         finish {
-            create F[i:?] => {s: "abc"}
+            create F[i:?] => {s: "abc"};
         }
     }
 }

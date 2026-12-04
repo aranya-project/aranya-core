@@ -3,7 +3,7 @@ command C with StubBase {
     fields {}
     policy(this) {
         finish {
-            delete F[i:?]
+            delete F[i:?];
         }
     }
 }

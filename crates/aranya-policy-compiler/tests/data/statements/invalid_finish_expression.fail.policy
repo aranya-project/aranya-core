@@ -2,7 +2,7 @@ fact Foo[]=>{x: int}
 command Test with StubBase {
     policy(this) {
         finish {
-            create Foo[]=>{x: saturating_add(1, 2)}
+            create Foo[]=>{x: saturating_add(1, 2)};
         }
     }
 }
