@@ -9,7 +9,10 @@ use crate::{
     Address, ClientError, ClientState, RuntimeBuffers,
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
-    sync::{PeerCache, SyncError, SyncIncoming, SyncRequester, SyncResponder},
+    sync::{
+        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming, SyncError,
+        SyncHello, SyncIncoming, SyncRequester, SyncResponder,
+    },
 };
 
 mod config;
@@ -21,18 +24,43 @@ mod slots;
 mod tests;
 mod time;
 
-pub use config::{Limits, LimitsBuilder, PeerConfig};
-use schedule::{Due, PollResult, Schedule};
+pub use config::{HelloConfig, Limits, LimitsBuilder, PeerConfig};
+use schedule::{Action, Due, PollResult, Schedule, SubscriberLimitReached};
 use slots::Inflight;
 pub use slots::{FixedSlots, HeapSlots, OutOfSlots, SyncSlot, SyncSlots};
 pub use time::{SyncInstant, Ticks};
 
-/// Opaque handle tying a reply or failure back to the poll request
-/// ([`Outbound`]) it answers. Never travels over the wire.
+/// What an [`Outbound`] message is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutboundKind {
+    /// A poll request. Expects a reply: pass it to [`Syncer::handle_reply`].
+    PollRequest,
+    /// A request for the peer's hello notifications. No reply.
+    HelloSubscribe,
+    /// Cancels our hello subscription with the peer. No reply.
+    HelloUnsubscribe,
+    /// A hello notification carrying our current head. No reply.
+    Hello,
+}
+
+impl OutboundKind {
+    /// Whether the peer answers this message on the same connection.
+    pub fn expects_reply(self) -> bool {
+        match self {
+            Self::PollRequest => true,
+            Self::HelloSubscribe | Self::HelloUnsubscribe | Self::Hello => false,
+        }
+    }
+}
+
+/// Opaque handle tying a reply or failure back to the [`Outbound`] it
+/// answers. Never travels over the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token<A> {
     graph_id: GraphId,
     peer: A,
+    kind: OutboundKind,
     seq: u32,
 }
 
@@ -46,11 +74,17 @@ impl<A> Token<A> {
     pub fn peer(&self) -> &A {
         &self.peer
     }
+
+    /// What the message is.
+    pub fn kind(&self) -> OutboundKind {
+        self.kind
+    }
 }
 
-/// A poll request the caller should send, already encoded into its buffer
-/// by [`Syncer::next_outbound`]. Pass the peer's reply to
-/// [`Syncer::handle_reply`], or report a failure with [`Syncer::fail`].
+/// A message the caller should send, already encoded into its buffer by
+/// [`Syncer::next_outbound`]. If it [`expects_reply`](Self::expects_reply),
+/// pass the peer's reply to [`Syncer::handle_reply`]. Report a message that
+/// could not be sent, or whose reply never came, with [`Syncer::fail`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outbound<A> {
     token: Token<A>,
@@ -66,6 +100,16 @@ impl<A> Outbound<A> {
     /// The graph the message concerns.
     pub fn graph_id(&self) -> GraphId {
         self.token.graph_id
+    }
+
+    /// What the message is.
+    pub fn kind(&self) -> OutboundKind {
+        self.token.kind
+    }
+
+    /// Whether to read a reply and pass it to [`Syncer::handle_reply`].
+    pub fn expects_reply(&self) -> bool {
+        self.token.kind.expects_reply()
     }
 
     /// Bytes written to the output buffer; send `out[..len]`.
@@ -116,6 +160,16 @@ pub enum IgnoreReason {
     /// timed out, was reported failed, was answered already, or its peer
     /// was removed.
     StaleToken,
+    /// The token names a message that expects no reply.
+    NoReplyExpected,
+    /// The message concerns a graph we do not hold.
+    UnknownGraph,
+    /// A hello subscribe was refused: the subscriber cap or the slots are
+    /// full. The protocol has no reply to say so.
+    SubscriberLimit,
+    /// A hello from a peer not registered with
+    /// [`PeerConfig::sync_on_hello`].
+    NotSubscribed,
     /// A message kind the syncer does not handle yet.
     Unsupported,
 }
@@ -183,6 +237,29 @@ where
     }
 }
 
+/// What applying one poll reply did.
+#[derive(Copy, Clone, Debug, Default)]
+struct PollReply {
+    /// Commands added to the graph.
+    added: usize,
+    /// The peer has more to send.
+    more: bool,
+    /// The commit changed the graph.
+    changed: bool,
+}
+
+/// Whether we hold `graph_id`. Any error other than a missing graph is
+/// treated as holding it, so the caller goes on to surface it.
+fn holds_graph<PS: PolicyStore, SP: StorageProvider>(
+    client: &mut ClientState<PS, SP>,
+    graph_id: GraphId,
+) -> bool {
+    !matches!(
+        client.provider().get_storage(graph_id),
+        Err(StorageError::NoSuchStorage)
+    )
+}
+
 /// Answers a poll with a cache that is dropped afterwards, for when the
 /// slots are full. Kept out of line so the common path's stack frame does
 /// not hold a [`PeerCache`].
@@ -204,7 +281,10 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 /// A sans-I/O syncer state machine.
 ///
 /// [`Syncer`] decides when to poll which peer, sends poll requests, commits
-/// what the replies carry, and answers peers' polls. It performs no I/O and
+/// what the replies carry, and answers peers' polls. It also runs the hello
+/// protocol in both directions: it subscribes to peers' hellos and polls
+/// when one announces a head we lack, and it sends hellos to peers
+/// subscribed to us, on a keepalive schedule and after each change. It performs no I/O and
 /// reads no clock: the caller supplies a transport (bytes in, bytes out, a
 /// peer identity per connection), storage (a [`ClientState`] borrowed for
 /// each call via [`SyncContext`]), and the current time (any
@@ -226,7 +306,7 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///     // Inbound: answer what peers sent on the same connection.
 ///     while let Some((peer, frame)) = transport.try_recv() {
 ///         if let Inbound::Reply { len } =
-///             syncer.handle_incoming(peer, frame, &mut cx, out)?
+///             syncer.handle_incoming(peer, frame, now, &mut cx, out)?
 ///         {
 ///             transport.reply(peer, &out[..len])?;
 ///         }
@@ -234,7 +314,14 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///
 ///     // Outbound: send what is due; hand replies and failures back.
 ///     while let Some(ob) = syncer.next_outbound(now, &mut cx, out)? {
-///         match transport.request(ob.peer(), &out[..ob.len()], reply) {
+///         let msg = &out[..ob.len()];
+///         if !ob.expects_reply() {
+///             if transport.send(ob.peer(), msg).is_err() {
+///                 syncer.fail(ob.token(), now);
+///             }
+///             continue;
+///         }
+///         match transport.request(ob.peer(), msg, reply) {
 ///             Ok(n) => { syncer.handle_reply(ob.token(), &reply[..n], now, &mut cx)?; }
 ///             Err(_) => syncer.fail(ob.token(), now),
 ///         }
@@ -243,6 +330,11 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///     sleep_until(syncer.next_deadline(), transport.wake());
 /// }
 /// ```
+///
+/// After committing to a graph through anything other than the syncer
+/// (an [`action`](ClientState::action), say), call
+/// [`notify_local_change`](Self::notify_local_change) so subscribers hear
+/// of it; commits the syncer makes notify them on their own.
 ///
 /// A transport that waits for replies asynchronously instead hands each
 /// one to [`handle_reply`](Self::handle_reply) when it arrives; a request
@@ -342,8 +434,11 @@ where
         self.schedule.add_peer(peer, graph_id, cfg, now)
     }
 
-    /// Forgets `peer`: its polling, its cache, and any request in flight,
-    /// whose reply is then ignored as [`IgnoreReason::StaleToken`].
+    /// Forgets `peer`: its polling, its cache, any request in flight (whose
+    /// reply is then ignored as [`IgnoreReason::StaleToken`]), and hello
+    /// subscriptions in both directions. No unsubscribe is sent; to tell
+    /// the peer, call [`hello_unsubscribe`](Self::hello_unsubscribe) and
+    /// drain first. Its subscription lapses on its own otherwise.
     pub fn remove_peer(&mut self, peer: &A, graph_id: GraphId) {
         self.schedule.remove_peer(peer, graph_id);
     }
@@ -353,6 +448,41 @@ where
     /// unknown peer is polled once, as with [`PeerConfig::immediate`].
     pub fn sync_now(&mut self, peer: &A, graph_id: GraphId, now: T) -> Result<(), OutOfSlots> {
         self.schedule.sync_now(peer, graph_id, now)
+    }
+
+    /// Subscribes to `peer`'s hellos for `graph_id`. An
+    /// [`OutboundKind::HelloSubscribe`] is due now and is renewed at half
+    /// the lease until [`hello_unsubscribe`](Self::hello_unsubscribe).
+    /// Register the peer with [`PeerConfig::sync_on_hello`] to poll when a
+    /// hello announces something new.
+    pub fn hello_subscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        cfg: HelloConfig,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.hello_subscribe(peer, graph_id, cfg, now)
+    }
+
+    /// Cancels our hello subscription with `peer`: renewals stop and one
+    /// [`OutboundKind::HelloUnsubscribe`] is due now, even if nothing was
+    /// tracked, so teardown is idempotent.
+    pub fn hello_unsubscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.hello_unsubscribe(peer, graph_id, now)
+    }
+
+    /// Tells the syncer `graph_id` changed outside it, e.g. after
+    /// [`ClientState::action`]: a hello to each subscriber becomes due, now
+    /// or once its debounce ends. Commits made by the syncer itself notify
+    /// on their own.
+    pub fn notify_local_change(&mut self, graph_id: GraphId, now: T) {
+        self.schedule.notify_local_change(graph_id, now);
     }
 
     /// The [`PeerCache`] recording what `peer` is known to hold of
@@ -369,16 +499,16 @@ where
         self.schedule.cache_or_insert(graph_id, peer)
     }
 
-    /// Drops all state for `graph_id`: registrations, caches, and requests
-    /// in flight.
+    /// Drops all state for `graph_id`: registrations, caches, requests in
+    /// flight, and hello subscriptions in both directions.
     pub fn remove_graph(&mut self, graph_id: GraphId) {
         self.schedule.remove_graph(graph_id);
     }
 
     /// Every peer with state in the syncer and its configuration, for
     /// callers that persist registrations themselves. Peers known only
-    /// through [`peer_cache`](Self::peer_cache) or by polling us have
-    /// [`PeerConfig::default`].
+    /// through [`peer_cache`](Self::peer_cache), by polling us, or through
+    /// hello subscriptions have [`PeerConfig::default`].
     pub fn peers(&self) -> impl Iterator<Item = (GraphId, &A, PeerConfig)> {
         self.schedule.peers()
     }
@@ -389,18 +519,35 @@ where
         self.schedule.next_deadline()
     }
 
-    /// Reports that `token`'s poll request could not be sent or its reply
-    /// never came; the peer backs off. Unknown or stale tokens are ignored.
+    /// Reports that `token`'s message could not be sent, or its reply
+    /// never came. A failed poll backs off; a failed hello subscribe is
+    /// retried after the initial backoff. Failed hellos and unsubscribes
+    /// are not retried: the next keepalive or the lease's lapse covers
+    /// them. Unknown or stale tokens are ignored.
     pub fn fail(&mut self, token: Token<A>, now: T) {
-        self.schedule
-            .fail_inflight(token.graph_id, &token.peer, token.seq, now);
+        match token.kind {
+            OutboundKind::PollRequest => {
+                self.schedule
+                    .fail_inflight(token.graph_id, &token.peer, token.seq, now);
+            }
+            OutboundKind::HelloSubscribe => {
+                self.schedule
+                    .hello_subscribe_failed(token.graph_id, &token.peer, now);
+            }
+            OutboundKind::HelloUnsubscribe | OutboundKind::Hello => {}
+        }
     }
 
     /// Wraps: a `seq` only has to differ from the slot's previous request,
     /// not be unique forever.
-    fn next_seq(&mut self) -> u32 {
+    fn next_token(&mut self, graph_id: GraphId, peer: A, kind: OutboundKind) -> Token<A> {
         self.seq = self.seq.wrapping_add(1);
-        self.seq
+        Token {
+            graph_id,
+            peer,
+            kind,
+            seq: self.seq,
+        }
     }
 
     fn reply_deadline(&self, now: T) -> Option<T> {
@@ -421,8 +568,8 @@ where
     /// [`next_deadline`](Self::next_deadline). `out` must hold at least
     /// [`MAX_SYNC_MESSAGE_SIZE`](crate::sync::MAX_SYNC_MESSAGE_SIZE) bytes.
     ///
-    /// An error is also a failed poll for the peer involved and is safe to
-    /// log and continue from.
+    /// An error concerns one message, whose timer has already moved on
+    /// (a failed poll backs off), and is safe to log and continue from.
     pub fn next_outbound<PS, SP, K, R, MS>(
         &mut self,
         now: T,
@@ -434,10 +581,45 @@ where
         SP: StorageProvider,
         R: Csprng,
     {
-        let Some(Due { graph_id, peer }) = self.schedule.next_due(now) else {
+        let Some(Due {
+            graph_id,
+            peer,
+            action,
+        }) = self.schedule.next_due(now)
+        else {
             return Ok(None);
         };
-        self.start_poll(graph_id, peer, now, cx, out).map(Some)
+        let outbound = match action {
+            Action::Poll => self.start_poll(graph_id, peer, now, cx, out)?,
+            Action::Hello => {
+                let head = cx.client.hello_head(graph_id)?;
+                let len = HelloNotification::new(graph_id, head).encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::Hello, len)
+            }
+            Action::HelloSubscribe(cfg) => {
+                let len = HelloSubscribe::new(
+                    graph_id,
+                    cfg.graph_change_delay,
+                    cfg.duration,
+                    cfg.schedule_delay,
+                )
+                .encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::HelloSubscribe, len)
+            }
+            Action::HelloUnsubscribe => {
+                let len = HelloUnsubscribe::new(graph_id).encode_to(out)?;
+                self.emit(graph_id, peer, OutboundKind::HelloUnsubscribe, len)
+            }
+        };
+        Ok(Some(outbound))
+    }
+
+    /// Wraps an encoded message that expects no reply.
+    fn emit(&mut self, graph_id: GraphId, peer: A, kind: OutboundKind, len: usize) -> Outbound<A> {
+        Outbound {
+            token: self.next_token(graph_id, peer, kind),
+            len,
+        }
     }
 
     /// Applies a message received from `peer`. A reply, if the protocol
@@ -454,6 +636,7 @@ where
         &mut self,
         peer: A,
         data: &[u8],
+        now: T,
         cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
         out: &mut [u8],
     ) -> Result<Inbound, SyncerError>
@@ -463,43 +646,29 @@ where
         R: Csprng,
     {
         match SyncIncoming::decode(data)? {
-            SyncIncoming::Poll(poll) => {
-                // Only a session-opening request names a graph, and the
-                // syncer's polls always open one.
-                let Some(graph_id) = poll.graph_id() else {
-                    return Ok(Inbound::Ignored(IgnoreReason::Unsupported));
-                };
-                // We do not hold the graph: an empty reply says so. Checked
-                // first so a peer cannot make us keep state for any graph id.
-                if let Err(StorageError::NoSuchStorage) = cx.client.provider().get_storage(graph_id)
-                {
-                    return Ok(Inbound::Reply { len: 0 });
-                }
-                let mut responder = SyncResponder::new();
-                responder.receive(poll)?;
-                let len = match self.schedule.cache_or_insert(graph_id, &peer) {
-                    Ok(cache) => responder.poll(
-                        out,
-                        cx.client.provider(),
-                        cache,
-                        &mut cx.buffers.traversal,
-                        cx.rng,
-                    )?,
-                    Err(OutOfSlots) => answer_with_fresh_cache(&mut responder, out, cx)?,
-                };
-                Ok(Inbound::Reply { len })
+            SyncIncoming::Poll(poll) => self.answer_poll(peer, poll, cx, out),
+            SyncIncoming::Hello(SyncHello::Subscribe(sub)) => {
+                Ok(self.accept_hello_subscribe(peer, &sub, now, cx))
             }
-            SyncIncoming::Subscribe(_)
-            | SyncIncoming::Unsubscribe(_)
-            | SyncIncoming::Push(_)
-            | SyncIncoming::Hello(_) => Ok(Inbound::Ignored(IgnoreReason::Unsupported)),
+            SyncIncoming::Hello(SyncHello::Unsubscribe(unsub)) => {
+                self.schedule
+                    .remove_hello_subscriber(&peer, unsub.graph_id());
+                Ok(Inbound::Handled)
+            }
+            SyncIncoming::Hello(SyncHello::Hello(hello)) => {
+                self.receive_hello(peer, &hello, now, cx)
+            }
+            SyncIncoming::Subscribe(_) | SyncIncoming::Unsubscribe(_) | SyncIncoming::Push(_) => {
+                Ok(Inbound::Ignored(IgnoreReason::Unsupported))
+            }
         }
     }
 
     /// Applies the peer's reply to a poll request ([`Outbound`]).
     ///
-    /// A poll reply's commands are committed. When the peer had more to
-    /// send, its next poll is due at once. An error is a failed poll for the
+    /// A poll reply's commands are committed, and hellos to our subscribers
+    /// become due. When the peer had more to send, its next poll is due at
+    /// once. An error is a failed poll for the
     /// peer involved.
     pub fn handle_reply<PS, SP, K, R, F, MS>(
         &mut self,
@@ -519,13 +688,24 @@ where
         let Token {
             graph_id,
             peer,
+            kind,
             seq,
         } = token;
+        if !kind.expects_reply() {
+            return Ok(Inbound::Ignored(IgnoreReason::NoReplyExpected));
+        }
         let Some(mut requester) = self.schedule.take_inflight(graph_id, &peer, seq) else {
             return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
         };
         match self.apply_poll_reply(&mut requester, graph_id, &peer, data, cx) {
-            Ok((count, more)) => {
+            Ok(PollReply {
+                added: count,
+                more,
+                changed,
+            }) => {
+                if changed {
+                    self.schedule.notify_local_change(graph_id, now);
+                }
                 // Asking again after a reply that added nothing would send
                 // the same request, so a peer that keeps claiming more
                 // without sending anything new cannot keep us polling.
@@ -550,6 +730,39 @@ where
     }
 
     // ---- poll ----------------------------------------------------------
+
+    /// Answers `peer`'s poll.
+    fn answer_poll<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, MS>(
+        &mut self,
+        peer: A,
+        poll: PollIncoming,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+        out: &mut [u8],
+    ) -> Result<Inbound, SyncerError> {
+        // Only a session-opening request names a graph, and the syncer's
+        // polls always open one.
+        let Some(graph_id) = poll.graph_id() else {
+            return Ok(Inbound::Ignored(IgnoreReason::Unsupported));
+        };
+        // We do not hold the graph: an empty reply says so. Checked first so
+        // a peer cannot make us keep state for any graph id.
+        if !holds_graph(cx.client, graph_id) {
+            return Ok(Inbound::Reply { len: 0 });
+        }
+        let mut responder = SyncResponder::new();
+        responder.receive(poll)?;
+        let len = match self.schedule.cache_or_insert(graph_id, &peer) {
+            Ok(cache) => responder.poll(
+                out,
+                cx.client.provider(),
+                cache,
+                &mut cx.buffers.traversal,
+                cx.rng,
+            )?,
+            Err(OutOfSlots) => answer_with_fresh_cache(&mut responder, out, cx)?,
+        };
+        Ok(Inbound::Reply { len })
+    }
 
     /// Encodes a poll request to `peer` and marks it in flight.
     fn start_poll<PS, SP, K, R, MS>(
@@ -579,29 +792,21 @@ where
                 return Err(err.into());
             }
         };
-        let seq = self.next_seq();
+        let token = self.next_token(graph_id, peer, OutboundKind::PollRequest);
         let timeout_at = self.reply_deadline(now);
         self.schedule.poll_sent(
             graph_id,
-            &peer,
+            &token.peer,
             Inflight {
                 requester,
-                seq,
+                seq: token.seq,
                 timeout_at,
             },
         );
-        Ok(Outbound {
-            token: Token {
-                graph_id,
-                peer,
-                seq,
-            },
-            len,
-        })
+        Ok(Outbound { token, len })
     }
 
     /// Commits one poll reply and records what it shows the peer holds.
-    /// Returns the number of commands added and whether the peer has more.
     fn apply_poll_reply<PS, SP, K, R, F, MS>(
         &mut self,
         requester: &mut SyncRequester,
@@ -609,7 +814,7 @@ where
         peer: &A,
         data: &[u8],
         cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
-    ) -> Result<(usize, bool), SyncerError>
+    ) -> Result<PollReply, SyncerError>
     where
         PS: PolicyStore,
         SP: StorageProvider,
@@ -620,18 +825,19 @@ where
     {
         // The peer does not hold the graph.
         if data.is_empty() {
-            return Ok((0, false));
+            return Ok(PollReply::default());
         }
         let Some(cache) = self.schedule.cache_mut(graph_id, peer) else {
             // The slot outlives its in-flight request, so this is
             // unreachable; a reply with nowhere to record it is stale.
-            return Ok((0, false));
+            return Ok(PollReply::default());
         };
         let Some(reply) = requester.receive(data, cache)? else {
-            return Ok((0, false));
+            return Ok(PollReply::default());
         };
         let more = reply.sample().next().is_some();
         let mut added = 0;
+        let mut changed = false;
         if !reply.commands().is_empty() {
             let mut trx = cx.client.transaction(graph_id);
             added = match cx.client.add_commands(
@@ -649,7 +855,7 @@ where
                     return Err(err.into());
                 }
             };
-            cx.client.commit(trx, cx.sink, cx.buffers, &cx.make_spill)?;
+            changed = cx.client.commit(trx, cx.sink, cx.buffers, &cx.make_spill)?;
         }
         record_heads(
             cx.client,
@@ -659,6 +865,65 @@ where
             &mut cx.buffers.traversal.primary,
             cx.rng,
         )?;
-        Ok((added, more))
+        Ok(PollReply {
+            added,
+            more,
+            changed,
+        })
+    }
+
+    // ---- hello ---------------------------------------------------------
+
+    /// Subscribes `peer` to our hellos, if we hold the graph and have room.
+    fn accept_hello_subscribe<PS: PolicyStore, SP: StorageProvider, K, R, MS>(
+        &mut self,
+        peer: A,
+        sub: &HelloSubscribe,
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+    ) -> Inbound {
+        let graph_id = sub.graph_id();
+        // Checked first so a peer cannot make us keep state for any graph id.
+        if !holds_graph(cx.client, graph_id) {
+            return Inbound::Ignored(IgnoreReason::UnknownGraph);
+        }
+        match self.schedule.add_hello_subscriber(
+            &peer,
+            graph_id,
+            sub.graph_change_delay(),
+            sub.duration(),
+            sub.schedule_delay(),
+            now,
+        ) {
+            Ok(()) => Inbound::Handled,
+            Err(SubscriberLimitReached) => Inbound::Ignored(IgnoreReason::SubscriberLimit),
+        }
+    }
+
+    /// Polls `peer` if it is registered to be polled on hello and its hello
+    /// announces a head we lack.
+    fn receive_hello<PS, SP, K, R, MS>(
+        &mut self,
+        peer: A,
+        hello: &HelloNotification,
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+    ) -> Result<Inbound, SyncerError>
+    where
+        PS: PolicyStore,
+        SP: StorageProvider,
+    {
+        let graph_id = hello.graph_id();
+        if !self.schedule.polls_on_hello(graph_id, &peer) {
+            return Ok(Inbound::Ignored(IgnoreReason::NotSubscribed));
+        }
+        if cx.client.should_sync_on_hello(
+            graph_id,
+            hello.head(),
+            &mut cx.buffers.traversal.primary,
+        )? {
+            self.schedule.sync_now(&peer, graph_id, now)?;
+        }
+        Ok(Inbound::Handled)
     }
 }

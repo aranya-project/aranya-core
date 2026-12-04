@@ -3,24 +3,46 @@
 //! The schedule knows nothing about storage or the wire format. It owns the
 //! slots, decides which timer fires next, and reschedules or clears every
 //! timer it fires *before* reporting it, so a drain at a fixed `now`
-//! terminates. The [`Syncer`](super::Syncer) drives it and does the
-//! protocol work each [`Due`] item calls for.
+//! terminates: every timer it fires is cleared or moved to at least
+//! `min_delay` past `now`. The [`Syncer`](super::Syncer) drives it and does
+//! the protocol work each [`Due`] item calls for.
+
+use core::time::Duration;
 
 use super::{
-    Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
-    slots::{DueKind, Inflight},
+    HelloConfig, Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
+    slots::{ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight},
 };
 use crate::{
     storage::GraphId,
     sync::{PeerCache, SyncRequester},
 };
 
-/// A poll that is due: the caller should send a request.
+/// A message that is due: the syncer should encode and emit it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Due<A> {
     pub(crate) graph_id: GraphId,
     pub(crate) peer: A,
+    pub(crate) action: Action,
 }
+
+/// What a [`Due`] item asks the syncer to send.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// A poll request.
+    Poll,
+    /// A hello notification to a subscriber.
+    Hello,
+    /// Our hello subscribe, first or renewal.
+    HelloSubscribe(HelloConfig),
+    /// Our hello unsubscribe.
+    HelloUnsubscribe,
+}
+
+/// A remote hello subscribe was refused: the subscriber cap or the slots
+/// are full.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SubscriberLimitReached;
 
 /// How a poll exchange ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -190,6 +212,135 @@ impl<S: SyncSlots> Schedule<S> {
         }
     }
 
+    // ---- hello: our subscriptions -----------------------------------------
+
+    /// Subscribes to `peer`'s hellos; the first `HelloSubscribe` is due now
+    /// and is renewed at half the lease.
+    pub(crate) fn hello_subscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        cfg: HelloConfig,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        let cfg = HelloConfig {
+            graph_change_delay: self.limits.clamp_delay(cfg.graph_change_delay),
+            duration: self.limits.clamp_lifetime(cfg.duration),
+            schedule_delay: self.limits.clamp_delay(cfg.schedule_delay),
+        };
+        self.slots.get_or_insert(graph_id, peer)?.hello_req = Some(HelloRequest::Active {
+            cfg,
+            renew_at: Some(now),
+        });
+        Ok(())
+    }
+
+    /// Cancels our hello subscription with `peer`; one `HelloUnsubscribe`
+    /// is due now, even if none was tracked.
+    pub(crate) fn hello_unsubscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        self.slots.get_or_insert(graph_id, peer)?.hello_req =
+            Some(HelloRequest::Cancel { due: now });
+        Ok(())
+    }
+
+    /// A `HelloSubscribe` could not be sent: retry after the initial
+    /// backoff rather than waiting out half the lease.
+    pub(crate) fn hello_subscribe_failed(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        now: S::Instant,
+    ) {
+        let limits = self.limits;
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req
+        {
+            let retry = limits.backoff(1, Some(limits.renew_period(cfg.duration)));
+            *renew_at = now.checked_add_duration(retry);
+        }
+    }
+
+    /// Whether a hello from `peer` should trigger a poll.
+    pub(crate) fn polls_on_hello(&self, graph_id: GraphId, peer: &S::Peer) -> bool {
+        self.slot(graph_id, peer)
+            .is_some_and(|slot| slot.config.sync_on_hello)
+    }
+
+    // ---- hello: peers subscribed to us -----------------------------------
+
+    /// Subscribes `peer` to our hellos, replacing any earlier subscription.
+    /// The first keepalive is one `schedule_delay` out; the first local
+    /// change notifies at once.
+    pub(crate) fn add_hello_subscriber(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        graph_change_delay: Duration,
+        duration: Duration,
+        schedule_delay: Duration,
+        now: S::Instant,
+    ) -> Result<(), SubscriberLimitReached> {
+        let replacing = self
+            .slot(graph_id, peer)
+            .is_some_and(|slot| slot.hello_sub.is_some());
+        if !replacing && self.live_hello_subs(now) >= self.limits.max_hello_subs {
+            return Err(SubscriberLimitReached);
+        }
+        let schedule_delay = self.limits.clamp_delay(schedule_delay);
+        let sub = HelloSubscriber {
+            debounce: self.limits.clamp_delay(graph_change_delay),
+            schedule_delay,
+            expires_at: now.checked_add_duration(self.limits.clamp_lifetime(duration)),
+            next_hello: now.checked_add_duration(schedule_delay),
+            change_gate: ChangeGate::Open,
+        };
+        let slot = self
+            .slots
+            .get_or_insert(graph_id, peer)
+            .map_err(|OutOfSlots| SubscriberLimitReached)?;
+        slot.hello_sub = Some(sub);
+        Ok(())
+    }
+
+    /// Ends `peer`'s subscription to our hellos.
+    pub(crate) fn remove_hello_subscriber(&mut self, peer: &S::Peer, graph_id: GraphId) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer) {
+            slot.hello_sub = None;
+        }
+    }
+
+    /// Subscribers whose lease has not lapsed. A lapsed one keeps its role
+    /// until its timer fires, but no longer counts against the cap.
+    fn live_hello_subs(&self, now: S::Instant) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.hello_sub.is_some_and(|sub| !sub.lapsed(now)))
+            .count()
+    }
+
+    /// `graph_id` changed: bring forward each subscriber's hello, to `now`
+    /// or to the end of its debounce. Repeating is idempotent.
+    pub(crate) fn notify_local_change(&mut self, graph_id: GraphId, now: S::Instant) {
+        for slot in self.slots.iter_mut() {
+            if slot.graph_id() != graph_id {
+                continue;
+            }
+            if let Some(sub) = &mut slot.hello_sub {
+                let at = match sub.change_gate {
+                    ChangeGate::Open => now,
+                    ChangeGate::After(at) => at.max(now),
+                    ChangeGate::Closed => continue,
+                };
+                sub.next_hello = Some(sub.next_hello.map_or(at, |next| next.min(at)));
+            }
+        }
+    }
+
     // ---- graph-wide ------------------------------------------------------
 
     /// Drops every slot of `graph_id`.
@@ -242,14 +393,18 @@ impl<S: SyncSlots> Schedule<S> {
         let polls_allowed = !self.at_inflight_cap();
         self.slots
             .iter()
-            .filter_map(SyncSlot::timer)
+            .flat_map(SyncSlot::timers)
             .filter(|&(_, kind)| polls_allowed || kind != DueKind::Poll)
             .map(|(at, _)| at)
             .min()
     }
 
-    /// Returns the earliest poll due at `now`, having rescheduled it.
-    /// Timeouts due at `now` are applied along the way.
+    /// Returns the earliest message due at `now`, having rescheduled or
+    /// cleared its timer. Timers that send nothing (timeouts, lapsed
+    /// subscriptions) are settled along the way.
+    ///
+    /// Terminates: each pass fires one timer at or before `now` and moves
+    /// it past `now` or clears it, so the timers at or before `now` run out.
     pub(crate) fn next_due(&mut self, now: S::Instant) -> Option<Due<S::Peer>> {
         loop {
             let (kind, graph_id, peer) = self.select(now)?;
@@ -260,27 +415,26 @@ impl<S: SyncSlots> Schedule<S> {
     }
 
     /// Finds the earliest timer at or before `now` that may fire. Slot
-    /// order breaks exact ties.
+    /// order, then the slot's role order, breaks exact ties.
     fn select(&self, now: S::Instant) -> Option<(DueKind, GraphId, S::Peer)> {
         let polls_allowed = !self.at_inflight_cap();
-        let mut best: Option<(S::Instant, DueKind, GraphId, S::Peer)> = None;
+        let mut best: Option<(S::Instant, DueKind, &_)> = None;
         for slot in self.slots.iter() {
-            let Some((at, kind)) = slot.timer() else {
-                continue;
-            };
-            if at > now || (kind == DueKind::Poll && !polls_allowed) {
-                continue;
-            }
-            if best.as_ref().is_none_or(|&(b, ..)| at < b) {
-                best = Some((at, kind, slot.graph_id(), slot.peer().clone()));
+            for (at, kind) in slot.timers() {
+                if at > now || (kind == DueKind::Poll && !polls_allowed) {
+                    continue;
+                }
+                if best.as_ref().is_none_or(|&(b, ..)| at < b) {
+                    best = Some((at, kind, slot));
+                }
             }
         }
-        best.map(|(_, kind, graph_id, peer)| (kind, graph_id, peer))
+        best.map(|(_, kind, slot)| (kind, slot.graph_id(), slot.peer().clone()))
     }
 
-    /// Reschedules or clears the fired timer. Returns the poll to send, or
-    /// `None` for a timer settled here (a timeout), which is also gone so a
-    /// rescan cannot select it again.
+    /// Reschedules or clears the fired timer. Returns the message to send,
+    /// or `None` for a timer settled here, which is also gone so a rescan
+    /// cannot select it again.
     fn fire(
         &mut self,
         kind: DueKind,
@@ -290,19 +444,48 @@ impl<S: SyncSlots> Schedule<S> {
     ) -> Option<Due<S::Peer>> {
         let limits = self.limits;
         let slot = self.slots.get_mut(graph_id, &peer)?;
-        match kind {
+        let action = match kind {
             DueKind::Poll => {
                 slot.next_at = slot
                     .config
                     .interval
                     .and_then(|iv| now.checked_add_duration(iv));
-                Some(Due { graph_id, peer })
+                Action::Poll
             }
             DueKind::PollTimeout => {
                 fail_poll(slot, &limits, now);
-                None
+                return None;
             }
-        }
+            DueKind::Hello => {
+                let sub = slot.hello_sub.as_mut()?;
+                if sub.lapsed(now) {
+                    slot.hello_sub = None;
+                    return None;
+                }
+                // Any hello serves as the keepalive, so both timers restart.
+                sub.change_gate = now
+                    .checked_add_duration(sub.debounce)
+                    .map_or(ChangeGate::Closed, ChangeGate::After);
+                sub.next_hello = now.checked_add_duration(sub.schedule_delay);
+                Action::Hello
+            }
+            DueKind::HelloSubscribe => {
+                let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req else {
+                    return None;
+                };
+                *renew_at = now.checked_add_duration(limits.renew_period(cfg.duration));
+                Action::HelloSubscribe(*cfg)
+            }
+            DueKind::HelloUnsubscribe => {
+                slot.hello_req = None;
+                Action::HelloUnsubscribe
+            }
+        };
+        Some(Due {
+            graph_id,
+            peer,
+            action,
+        })
     }
 
     /// Number of slots in the table.
