@@ -1299,7 +1299,7 @@ where
                     );
                     heads.as_slice()[0].address()
                 };
-                let policy = TestPolicy::new(0);
+                let policy = TestPolicy;
 
                 let mut trx = state.transaction(graph_id);
 

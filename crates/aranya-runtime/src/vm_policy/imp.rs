@@ -187,11 +187,6 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
     type Effect = VmEffect;
     type Command<'a> = VmProtocol<'a>;
 
-    fn serial(&self) -> u32 {
-        // TODO(chip): Implement an actual serial number
-        0u32
-    }
-
     #[instrument(skip_all)]
     fn call_rule(
         &self,
@@ -237,6 +232,7 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
             "finalize" => Envelope::Finalize(FinalizeEnvelope {
                 command_id,
                 parent_id,
+                author_id,
                 fact_root: BaseId::default(), // TODO(jdygert): real fact root
             }),
             "ephemeral" => Envelope::Ephemeral(EphemeralEnvelope {
@@ -345,6 +341,11 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
                 parent_id = p.id;
                 command_placement = CommandPlacement::OffGraph;
                 maybe_policy = None;
+            }
+            (&FlavorCtx::Finalize { policy }, "finalize", Prior::Single(p)) => {
+                parent_id = p.id;
+                command_placement = CommandPlacement::OnGraphAtOrigin;
+                maybe_policy = Some(policy);
             }
             (flavor_ctx, flavor_def, head_address) => {
                 // NB: This should only be reachable in these cases:
@@ -478,11 +479,7 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
         Ok(())
     }
 
-    fn merge<'a>(
-        &self,
-        _target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<Self::Command<'a>, PolicyError> {
+    fn merge<'a>(_target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError> {
         let (left, right): (Address, Address) = ids.into();
         let id = aranya_crypto::merge_cmd_id::<CE::CS>(left.id, right.id);
         Ok(VmProtocol {
