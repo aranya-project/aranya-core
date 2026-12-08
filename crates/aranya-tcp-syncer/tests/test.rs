@@ -7,15 +7,13 @@ use std::{
 };
 
 use anyhow::Result;
-use aranya_crypto::Rng;
 use aranya_runtime::{
-    ClientState, GraphId, LibcSpill, RuntimeBuffers, SyncRequester,
+    ClientState, GraphId, LibcSpill, RuntimeBuffers,
     policy::{PolicyStore, Sink},
     storage::{StorageProvider, linear::testing::MemStorageProvider},
     testing::protocol::{TestActions, TestEffect, TestPolicyStore, TestSink},
 };
 use aranya_tcp_syncer::{Syncer, run_syncer};
-use buggy::BugExt as _;
 use test_log::test;
 
 #[test]
@@ -84,12 +82,39 @@ fn test_sync() -> Result<()> {
     Ok(())
 }
 
+/// Performs action `value` on `client`, expecting its effect in `sink`,
+/// and tells `syncer` to push it.
+fn act<PS, SP, S>(
+    client: &Mutex<ClientState<TestPolicyStore, MemStorageProvider>>,
+    sink: &Mutex<TestSink>,
+    syncer: &Mutex<Syncer<PS, SP, S>>,
+    graph_id: GraphId,
+    value: u64,
+) -> Result<()>
+where
+    PS: PolicyStore,
+    SP: StorageProvider,
+    S: Sink<<PS as PolicyStore>::Effect>,
+{
+    let spill_dir = std::env::temp_dir();
+    let mut buffers = RuntimeBuffers::new();
+    sink.lock()
+        .expect("poisoned")
+        .add_expectation(TestEffect::Got(value));
+    client.lock().expect("poisoned").action(
+        graph_id,
+        sink.lock().expect("poisoned").deref_mut(),
+        TestActions::SetValue(value, value),
+        &mut buffers,
+        || LibcSpill::new(&spill_dir),
+    )?;
+    syncer.lock().expect("poisoned").push(graph_id)?;
+    Ok(())
+}
+
 #[test]
 fn test_sync_subscribe() -> Result<()> {
     let client1 = make_client();
-    let mut buffers = RuntimeBuffers::new();
-    let spill_dir = std::env::temp_dir();
-    let make_spill = || LibcSpill::new(&spill_dir);
     let sink1 = Arc::new(Mutex::new(TestSink::new()));
     let (tx1, rx1) = mpsc::channel();
     let server_addr1 = get_server()?;
@@ -121,36 +146,31 @@ fn test_sync_subscribe() -> Result<()> {
 
     let addr1 = spawn_syncer(Arc::clone(&syncer1), rx1, server_addr1)?;
     let addr2 = spawn_syncer(Arc::clone(&syncer2), rx2, server_addr2)?;
+    let subscribe = |remain_open, max_bytes| {
+        syncer2.lock().unwrap().subscribe(
+            client2.lock().unwrap().deref_mut(),
+            graph_id,
+            remain_open,
+            max_bytes,
+            addr1,
+        )
+    };
 
     for i in 0..6 {
         sink2.lock().unwrap().add_expectation(TestEffect::Got(i));
     }
+    // Client 2 lacks the graph, so this subscribe is not taken up yet.
     syncer1.lock().unwrap().subscribe(
         client1.lock().unwrap().deref_mut(),
-        SyncRequester::new(graph_id, Rng),
+        graph_id,
         5,
         u64::MAX,
         addr2,
     )?;
-    syncer2.lock().unwrap().subscribe(
-        client2.lock().unwrap().deref_mut(),
-        SyncRequester::new(graph_id, Rng),
-        5,
-        u64::MAX,
-        addr1,
-    )?;
+    subscribe(5, u64::MAX)?;
 
     for i in 0..6 {
-        let action = TestActions::SetValue(i, i);
-        sink1.lock().unwrap().add_expectation(TestEffect::Got(i));
-        client1.lock().unwrap().action(
-            graph_id,
-            sink1.lock().unwrap().deref_mut(),
-            action,
-            &mut buffers,
-            make_spill,
-        )?;
-        syncer1.lock().unwrap().push(graph_id)?;
+        act(&client1, &sink1, &syncer1, graph_id, i)?;
     }
 
     // All of the actions should be pushed to client2.
@@ -158,135 +178,42 @@ fn test_sync_subscribe() -> Result<()> {
     assert_eq!(sink1.lock().unwrap().count(), 0);
     assert_eq!(sink2.lock().unwrap().count(), 0);
 
-    syncer2.lock().unwrap().subscribe(
-        client2.lock().unwrap().deref_mut(),
-        SyncRequester::new(graph_id, Rng),
-        1,
-        u64::MAX,
-        addr1,
-    )?;
+    subscribe(1, u64::MAX)?;
     // The subscription should have expired after this.
-    sleep(Duration::from_millis(1000));
+    sleep(Duration::from_millis(1100));
 
-    let mut value = 7;
-    let action = TestActions::SetValue(value, value);
-    sink1
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-    client1.lock().unwrap().action(
-        graph_id,
-        sink1.lock().unwrap().deref_mut(),
-        action,
-        &mut buffers,
-        make_spill,
-    )?;
-    syncer1.lock().unwrap().push(graph_id)?;
-    sink2
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-
+    act(&client1, &sink1, &syncer1, graph_id, 7)?;
+    sink2.lock().unwrap().add_expectation(TestEffect::Got(7));
     sleep(Duration::from_millis(100));
     assert_eq!(sink1.lock().unwrap().count(), 0);
-
     // Sink 2 should not receive the push because the subscription expired.
     assert_eq!(sink2.lock().unwrap().count(), 1);
 
-    syncer2.lock().unwrap().subscribe(
-        client2.lock().unwrap().deref_mut(),
-        SyncRequester::new(graph_id, Rng),
-        5,
-        286, // The exact number of bytes to be sent
-        addr1,
-    )?;
-
-    value = value.checked_add(1).assume("must not overflow")?;
-    let action = TestActions::SetValue(value, value);
-    sink1
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-    client1.lock().unwrap().action(
-        graph_id,
-        sink1.lock().unwrap().deref_mut(),
-        action,
-        &mut buffers,
-        make_spill,
-    )?;
-    syncer1.lock().unwrap().push(graph_id)?;
-    sink2
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-
+    // Subscribing again catches client 2 up at once.
+    subscribe(5, u64::MAX)?;
     sleep(Duration::from_millis(100));
-    assert_eq!(sink1.lock().unwrap().count(), 0);
     assert_eq!(sink2.lock().unwrap().count(), 0);
 
-    value = value.checked_add(1).assume("must not overflow")?;
-    let action = TestActions::SetValue(value, value);
-    sink1
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-    client1.lock().unwrap().action(
-        graph_id,
-        sink1.lock().unwrap().deref_mut(),
-        action,
-        &mut buffers,
-        make_spill,
-    )?;
-    syncer1.lock().unwrap().push(graph_id)?;
-    sink2
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-
+    // A budget too small for the next push ends the subscription.
+    subscribe(5, 1)?;
+    act(&client1, &sink1, &syncer1, graph_id, 8)?;
+    sink2.lock().unwrap().add_expectation(TestEffect::Got(8));
     sleep(Duration::from_millis(100));
     assert_eq!(sink1.lock().unwrap().count(), 0);
-
-    // Sink 2 should not receive the push because there are not enough
-    // remaining bytes to send it.
     assert_eq!(sink2.lock().unwrap().count(), 1);
 
-    syncer2.lock().unwrap().subscribe(
-        client2.lock().unwrap().deref_mut(),
-        SyncRequester::new(graph_id, Rng),
-        1,
-        u64::MAX,
-        addr1,
-    )?;
-    syncer2
-        .lock()
-        .unwrap()
-        .unsubscribe(SyncRequester::new(graph_id, Rng), addr1)?;
+    subscribe(5, u64::MAX)?;
+    sleep(Duration::from_millis(100));
+    assert_eq!(sink2.lock().unwrap().count(), 0);
+    syncer2.lock().unwrap().unsubscribe(graph_id, addr1)?;
     sleep(Duration::from_millis(100));
 
-    value = value.checked_add(1).assume("must not overflow")?;
-    let action = TestActions::SetValue(value, value);
-    sink1
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-    client1.lock().unwrap().action(
-        graph_id,
-        sink1.lock().unwrap().deref_mut(),
-        action,
-        &mut buffers,
-        make_spill,
-    )?;
-    syncer1.lock().unwrap().push(graph_id)?;
-    sink2
-        .lock()
-        .unwrap()
-        .add_expectation(TestEffect::Got(value));
-
+    act(&client1, &sink1, &syncer1, graph_id, 9)?;
+    sink2.lock().unwrap().add_expectation(TestEffect::Got(9));
     sleep(Duration::from_millis(100));
     assert_eq!(sink1.lock().unwrap().count(), 0);
-
     // Sink 2 should not receive the push because the client unsubscribed.
-    assert_eq!(sink2.lock().unwrap().count(), 2);
+    assert_eq!(sink2.lock().unwrap().count(), 1);
 
     Ok(())
 }

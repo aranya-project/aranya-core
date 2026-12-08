@@ -605,7 +605,6 @@ dependencies = [
  "buggy",
  "clap",
  "criterion",
- "heapless",
  "postcard",
  "test-log",
  "tracing",

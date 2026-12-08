@@ -19,7 +19,6 @@ aranya-runtime = { path = "../aranya-runtime", features = ["std", "libc"] }
 buggy = { workspace = true, features = ["std"] }
 
 anyhow = { workspace = true }
-heapless = { workspace = true, features = ["serde"] }
 postcard = { workspace = true, features = ["alloc"] }
 tracing = { workspace = true }
 
