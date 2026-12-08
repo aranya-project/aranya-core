@@ -10,8 +10,8 @@ use crate::{
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
     sync::{
-        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming, SyncError,
-        SyncHello, SyncIncoming, SyncRequester, SyncResponder,
+        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming,
+        SubscribeResponse, SyncError, SyncHello, SyncIncoming, SyncRequester, SyncResponder,
     },
 };
 
@@ -42,14 +42,21 @@ pub enum OutboundKind {
     HelloUnsubscribe,
     /// A hello notification carrying our current head. No reply.
     Hello,
+    /// A request for the peer's pushes. Expects a reply: pass it to
+    /// [`Syncer::handle_reply`].
+    PushSubscribe,
+    /// Cancels our push subscription with the peer. No reply.
+    PushUnsubscribe,
 }
 
 impl OutboundKind {
     /// Whether the peer answers this message on the same connection.
     pub fn expects_reply(self) -> bool {
         match self {
-            Self::PollRequest => true,
-            Self::HelloSubscribe | Self::HelloUnsubscribe | Self::Hello => false,
+            Self::PollRequest | Self::PushSubscribe => true,
+            Self::HelloSubscribe | Self::HelloUnsubscribe | Self::Hello | Self::PushUnsubscribe => {
+                false
+            }
         }
     }
 }
@@ -148,6 +155,10 @@ pub enum Inbound {
     Committed { count: usize },
     /// State was updated; nothing to send, nothing committed.
     Handled,
+    /// The peer refused our push subscribe: it is at its subscriber limit.
+    /// The next renewal tries again; call
+    /// [`Syncer::push_unsubscribe`] to stop.
+    Refused,
     /// Dropped without effect.
     Ignored(IgnoreReason),
 }
@@ -158,11 +169,13 @@ pub enum Inbound {
 pub enum IgnoreReason {
     /// The token does not name a request awaiting its reply: the request
     /// timed out, was reported failed, was answered already, or its peer
-    /// was removed.
+    /// was removed. A push subscribe's reply is stale once we cancel the
+    /// subscription.
     StaleToken,
     /// The token names a message that expects no reply.
     NoReplyExpected,
-    /// The message concerns a graph we do not hold.
+    /// The message concerns a graph we do not hold, or the reply to our
+    /// push subscribe says the peer does not hold it.
     UnknownGraph,
     /// A hello subscribe was refused: the subscriber cap or the slots are
     /// full. The protocol has no reply to say so.
@@ -337,8 +350,9 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 /// of it; commits the syncer makes notify them on their own.
 ///
 /// A transport that waits for replies asynchronously instead hands each
-/// one to [`handle_reply`](Self::handle_reply) when it arrives; a request
-/// whose reply never comes fails after [`LimitsBuilder::reply_timeout`].
+/// one to [`handle_reply`](Self::handle_reply) when it arrives; a poll
+/// whose reply never comes fails after [`LimitsBuilder::reply_timeout`],
+/// and a push subscribe's is covered by its next renewal.
 ///
 /// Per-peer state lives in caller-supplied [`SyncSlots`]: [`HeapSlots`]
 /// grows on demand, [`FixedSlots`] is inline and allocation-free.
@@ -436,9 +450,10 @@ where
 
     /// Forgets `peer`: its polling, its cache, any request in flight (whose
     /// reply is then ignored as [`IgnoreReason::StaleToken`]), and hello
-    /// subscriptions in both directions. No unsubscribe is sent; to tell
-    /// the peer, call [`hello_unsubscribe`](Self::hello_unsubscribe) and
-    /// drain first. Its subscription lapses on its own otherwise.
+    /// and push subscriptions in both directions. No unsubscribe is sent;
+    /// to tell the peer, call [`hello_unsubscribe`](Self::hello_unsubscribe)
+    /// or [`push_unsubscribe`](Self::push_unsubscribe) and drain first. Its
+    /// subscription lapses on its own otherwise.
     pub fn remove_peer(&mut self, peer: &A, graph_id: GraphId) {
         self.schedule.remove_peer(peer, graph_id);
     }
@@ -475,6 +490,33 @@ where
         now: T,
     ) -> Result<(), OutOfSlots> {
         self.schedule.hello_unsubscribe(peer, graph_id, now)
+    }
+
+    /// Subscribes to `peer`'s pushes for `graph_id`. An
+    /// [`OutboundKind::PushSubscribe`] is due now and is renewed at half
+    /// the lease until [`push_unsubscribe`](Self::push_unsubscribe). Each
+    /// subscribe carries a sample of our graph, so the peer pushes only
+    /// what we lack.
+    pub fn push_subscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        cfg: PushConfig,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.push_subscribe(peer, graph_id, cfg, now)
+    }
+
+    /// Cancels our push subscription with `peer`: renewals stop and one
+    /// [`OutboundKind::PushUnsubscribe`] is due now, even if nothing was
+    /// tracked, so teardown is idempotent.
+    pub fn push_unsubscribe(
+        &mut self,
+        peer: &A,
+        graph_id: GraphId,
+        now: T,
+    ) -> Result<(), OutOfSlots> {
+        self.schedule.push_unsubscribe(peer, graph_id, now)
     }
 
     /// Tells the syncer `graph_id` changed outside it, e.g. after
@@ -520,10 +562,10 @@ where
     }
 
     /// Reports that `token`'s message could not be sent, or its reply
-    /// never came. A failed poll backs off; a failed hello subscribe is
-    /// retried after the initial backoff. Failed hellos and unsubscribes
-    /// are not retried: the next keepalive or the lease's lapse covers
-    /// them. Unknown or stale tokens are ignored.
+    /// never came. A failed poll backs off; a failed hello or push
+    /// subscribe is retried after the initial backoff. Failed hellos and
+    /// unsubscribes are not retried: the next keepalive or the lease's
+    /// lapse covers them. A stale poll token is ignored.
     pub fn fail(&mut self, token: Token<A>, now: T) {
         match token.kind {
             OutboundKind::PollRequest => {
@@ -534,7 +576,13 @@ where
                 self.schedule
                     .hello_subscribe_failed(token.graph_id, &token.peer, now);
             }
-            OutboundKind::HelloUnsubscribe | OutboundKind::Hello => {}
+            OutboundKind::PushSubscribe => {
+                self.schedule
+                    .push_subscribe_failed(token.graph_id, &token.peer, now);
+            }
+            OutboundKind::HelloUnsubscribe
+            | OutboundKind::Hello
+            | OutboundKind::PushUnsubscribe => {}
         }
     }
 
@@ -610,6 +658,13 @@ where
                 let len = HelloUnsubscribe::new(graph_id).encode_to(out)?;
                 self.emit(graph_id, peer, OutboundKind::HelloUnsubscribe, len)
             }
+            Action::PushSubscribe(cfg) => {
+                self.start_push_subscribe(graph_id, peer, cfg, now, cx, out)?
+            }
+            Action::PushUnsubscribe => {
+                let len = SyncRequester::new(graph_id, cx.rng).unsubscribe(out)?;
+                self.emit(graph_id, peer, OutboundKind::PushUnsubscribe, len)
+            }
         };
         Ok(Some(outbound))
     }
@@ -664,12 +719,15 @@ where
         }
     }
 
-    /// Applies the peer's reply to a poll request ([`Outbound`]).
+    /// Applies the peer's reply to an [`Outbound`] that
+    /// [`expects_reply`](Outbound::expects_reply).
     ///
     /// A poll reply's commands are committed, and hellos to our subscribers
     /// become due. When the peer had more to send, its next poll is due at
-    /// once. An error is a failed poll for the
-    /// peer involved.
+    /// once. An error is a failed poll for the peer involved.
+    ///
+    /// A push subscribe's reply says whether the peer accepted it; a
+    /// refusal is [`Inbound::Refused`]. Renewal goes on either way.
     pub fn handle_reply<PS, SP, K, R, F, MS>(
         &mut self,
         token: Token<A>,
@@ -691,9 +749,36 @@ where
             kind,
             seq,
         } = token;
-        if !kind.expects_reply() {
-            return Ok(Inbound::Ignored(IgnoreReason::NoReplyExpected));
+        match kind {
+            OutboundKind::PollRequest => self.finish_poll(graph_id, peer, seq, data, now, cx),
+            OutboundKind::PushSubscribe => self.finish_push_subscribe(graph_id, &peer, data, now),
+            OutboundKind::HelloSubscribe
+            | OutboundKind::HelloUnsubscribe
+            | OutboundKind::Hello
+            | OutboundKind::PushUnsubscribe => Ok(Inbound::Ignored(IgnoreReason::NoReplyExpected)),
         }
+    }
+
+    // ---- poll ----------------------------------------------------------
+
+    /// Applies the reply to the poll request `seq` names.
+    fn finish_poll<PS, SP, K, R, F, MS>(
+        &mut self,
+        graph_id: GraphId,
+        peer: A,
+        seq: u32,
+        data: &[u8],
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+    ) -> Result<Inbound, SyncerError>
+    where
+        PS: PolicyStore,
+        SP: StorageProvider,
+        K: Sink<PS::Effect>,
+        R: Csprng,
+        F: Spill,
+        MS: Fn() -> Result<F, StorageError>,
+    {
         let Some(mut requester) = self.schedule.take_inflight(graph_id, &peer, seq) else {
             return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
         };
@@ -728,8 +813,6 @@ where
             }
         }
     }
-
-    // ---- poll ----------------------------------------------------------
 
     /// Answers `peer`'s poll.
     fn answer_poll<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, MS>(
@@ -870,6 +953,71 @@ where
             more,
             changed,
         })
+    }
+
+    // ---- push: our subscriptions ----------------------------------------
+
+    /// Encodes a push subscribe to `peer`, carrying a sample of our graph.
+    fn start_push_subscribe<PS, SP, K, R, MS>(
+        &mut self,
+        graph_id: GraphId,
+        peer: A,
+        cfg: PushConfig,
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+        out: &mut [u8],
+    ) -> Result<Outbound<A>, SyncerError>
+    where
+        PS: PolicyStore,
+        SP: StorageProvider,
+        R: Csprng,
+    {
+        let mut requester = SyncRequester::new(graph_id, cx.rng);
+        let encoded = match self.schedule.cache(graph_id, &peer) {
+            Some(cache) => requester.subscribe(
+                out,
+                cx.client.provider(),
+                cache,
+                cx.rng,
+                cfg.duration.as_secs(),
+                cfg.max_bytes,
+            ),
+            // A subscribe only comes due from a slot, which holds the cache.
+            None => Err(Bug::new("a due subscribe has a slot").into()),
+        };
+        match encoded {
+            Ok(len) => Ok(self.emit(graph_id, peer, OutboundKind::PushSubscribe, len)),
+            Err(err) => {
+                self.schedule.push_subscribe_failed(graph_id, &peer, now);
+                Err(err.into())
+            }
+        }
+    }
+
+    /// Applies the reply to a push subscribe. An empty reply means the
+    /// peer does not hold the graph; one that cannot be decoded is a failed
+    /// subscribe.
+    fn finish_push_subscribe(
+        &mut self,
+        graph_id: GraphId,
+        peer: &A,
+        data: &[u8],
+        now: T,
+    ) -> Result<Inbound, SyncerError> {
+        if !self.schedule.accepts_pushes_from(graph_id, peer) {
+            return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
+        }
+        if data.is_empty() {
+            return Ok(Inbound::Ignored(IgnoreReason::UnknownGraph));
+        }
+        match SubscribeResponse::decode(data) {
+            Ok(SubscribeResponse::Success) => Ok(Inbound::Handled),
+            Ok(SubscribeResponse::TooManySubscriptions) => Ok(Inbound::Refused),
+            Err(err) => {
+                self.schedule.push_subscribe_failed(graph_id, peer, now);
+                Err(err.into())
+            }
+        }
     }
 
     // ---- hello ---------------------------------------------------------

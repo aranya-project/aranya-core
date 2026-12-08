@@ -10,8 +10,8 @@
 use core::time::Duration;
 
 use super::{
-    HelloConfig, Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
-    slots::{ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight},
+    HelloConfig, Limits, OutOfSlots, PeerConfig, PushConfig, SyncInstant, SyncSlot, SyncSlots,
+    slots::{ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight, PushRequest},
 };
 use crate::{
     storage::GraphId,
@@ -37,6 +37,10 @@ pub(crate) enum Action {
     HelloSubscribe(HelloConfig),
     /// Our hello unsubscribe.
     HelloUnsubscribe,
+    /// Our push subscribe, first or renewal.
+    PushSubscribe(PushConfig),
+    /// Our push unsubscribe.
+    PushUnsubscribe,
 }
 
 /// A remote hello subscribe was refused: the subscriber cap or the slots
@@ -271,6 +275,63 @@ impl<S: SyncSlots> Schedule<S> {
             .is_some_and(|slot| slot.config.sync_on_hello)
     }
 
+    // ---- push: our subscriptions ------------------------------------------
+
+    /// Subscribes to `peer`'s pushes; the first `Subscribe` is due now and
+    /// is renewed at half the lease.
+    pub(crate) fn push_subscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        cfg: PushConfig,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        let cfg = PushConfig {
+            duration: self.limits.push_lease(cfg.duration),
+            ..cfg
+        };
+        self.slots.get_or_insert(graph_id, peer)?.push_req = Some(PushRequest::Active {
+            cfg,
+            renew_at: Some(now),
+        });
+        Ok(())
+    }
+
+    /// Cancels our push subscription with `peer`; one `Unsubscribe` is due
+    /// now, even if none was tracked.
+    pub(crate) fn push_unsubscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        self.slots.get_or_insert(graph_id, peer)?.push_req = Some(PushRequest::Cancel { due: now });
+        Ok(())
+    }
+
+    /// A push subscribe failed; it is retried after the initial backoff.
+    pub(crate) fn push_subscribe_failed(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        now: S::Instant,
+    ) {
+        let limits = self.limits;
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(PushRequest::Active { cfg, renew_at }) = &mut slot.push_req
+        {
+            let retry = limits.backoff(1, Some(limits.renew_period(cfg.duration)));
+            *renew_at = now.checked_add_duration(retry);
+        }
+    }
+
+    /// Whether we asked `peer` to push `graph_id` to us and have not
+    /// cancelled it.
+    pub(crate) fn accepts_pushes_from(&self, graph_id: GraphId, peer: &S::Peer) -> bool {
+        self.slot(graph_id, peer)
+            .is_some_and(|slot| matches!(slot.push_req, Some(PushRequest::Active { .. })))
+    }
+
     // ---- hello: peers subscribed to us -----------------------------------
 
     /// Subscribes `peer` to our hellos, replacing any earlier subscription.
@@ -479,6 +540,17 @@ impl<S: SyncSlots> Schedule<S> {
             DueKind::HelloUnsubscribe => {
                 slot.hello_req = None;
                 Action::HelloUnsubscribe
+            }
+            DueKind::PushSubscribe => {
+                let Some(PushRequest::Active { cfg, renew_at, .. }) = &mut slot.push_req else {
+                    return None;
+                };
+                *renew_at = now.checked_add_duration(limits.renew_period(cfg.duration));
+                Action::PushSubscribe(*cfg)
+            }
+            DueKind::PushUnsubscribe => {
+                slot.push_req = None;
+                Action::PushUnsubscribe
             }
         };
         Some(Due {

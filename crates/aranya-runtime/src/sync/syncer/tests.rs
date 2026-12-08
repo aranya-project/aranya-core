@@ -849,3 +849,107 @@ fn failed_hello_subscribe_is_retried_after_backoff() {
     assert_eq!(net.node("b").sent_of(OutboundKind::HelloSubscribe), 2);
     assert_eq!(net.node("b").syncer.next_deadline(), Some(at(51)));
 }
+
+fn push_cfg() -> PushConfig {
+    PushConfig {
+        duration: secs(60),
+        max_bytes: 1 << 20,
+    }
+}
+
+fn subscribe_reply(resp: SubscribeResponse) -> Vec<u8> {
+    let mut buf = [0u8; 16];
+    let len = resp.encode_to(&mut buf).unwrap();
+    buf[..len].to_vec()
+}
+
+/// Sends `b`'s due push subscribe and returns its outbound and what it
+/// asked for: `(remain_open, max_bytes)`.
+fn send_push_subscribe(b: &mut Node, now: Ticks) -> (Outbound<Peer>, Duration, u64) {
+    let ob = b.next_outbound(now).unwrap().expect("a subscribe is due");
+    assert_eq!(ob.kind(), OutboundKind::PushSubscribe);
+    assert!(ob.expects_reply());
+    let SyncIncoming::Subscribe(sub) = SyncIncoming::decode(&b.out[..ob.len()]).unwrap() else {
+        panic!("expected a push subscribe");
+    };
+    (ob, sub.remain_open(), sub.max_bytes())
+}
+
+#[test]
+fn push_subscribe_renews_at_half_the_lease() {
+    let mut b = Node::new("b");
+    let g = GraphId::from_bytes([1; 32]);
+    b.syncer.push_subscribe(&"a", g, push_cfg(), at(0)).unwrap();
+    let (ob, remain_open, max_bytes) = send_push_subscribe(&mut b, at(0));
+    assert_eq!((remain_open, max_bytes), (secs(60), 1 << 20));
+    assert_eq!(b.syncer.next_deadline(), Some(at(30)));
+    let reply = subscribe_reply(SubscribeResponse::Success);
+    assert_eq!(
+        b.handle_reply(ob.token(), &reply, at(0)).unwrap(),
+        Inbound::Handled
+    );
+    assert!(b.next_outbound(at(29)).unwrap().is_none());
+    send_push_subscribe(&mut b, at(30));
+
+    // The lease goes out in whole seconds, at least one.
+    for (millis, want) in [(2500, 2), (200, 1)] {
+        let cfg = PushConfig {
+            duration: Duration::from_millis(millis),
+            max_bytes: 10,
+        };
+        b.syncer.push_subscribe(&"a", g, cfg, at(31)).unwrap();
+        let (_, remain_open, _) = send_push_subscribe(&mut b, at(31));
+        assert_eq!(remain_open, secs(want));
+    }
+}
+
+#[test]
+fn refused_push_subscribe_is_retried_at_renewal() {
+    let mut b = Node::new("b");
+    let g = GraphId::from_bytes([1; 32]);
+    b.syncer.push_subscribe(&"a", g, push_cfg(), at(0)).unwrap();
+    let (ob, ..) = send_push_subscribe(&mut b, at(0));
+    let reply = subscribe_reply(SubscribeResponse::TooManySubscriptions);
+    assert_eq!(
+        b.handle_reply(ob.token(), &reply, at(0)).unwrap(),
+        Inbound::Refused
+    );
+    assert_eq!(b.syncer.next_deadline(), Some(at(30)));
+}
+
+#[test]
+fn failed_push_subscribe_is_retried_after_backoff() {
+    let mut b = Node::new("b");
+    let g = GraphId::from_bytes([1; 32]);
+    b.syncer.push_subscribe(&"a", g, push_cfg(), at(0)).unwrap();
+    let (ob, ..) = send_push_subscribe(&mut b, at(0));
+    b.syncer.fail(ob.token(), at(0));
+    assert_eq!(b.syncer.next_deadline(), Some(at(1)));
+    send_push_subscribe(&mut b, at(1));
+}
+
+#[test]
+fn push_unsubscribe_stops_renewals() {
+    let mut b = Node::new("b");
+    let g = GraphId::from_bytes([1; 32]);
+    b.syncer.push_subscribe(&"a", g, push_cfg(), at(0)).unwrap();
+    let (ob, ..) = send_push_subscribe(&mut b, at(0));
+    b.syncer.push_unsubscribe(&"a", g, at(10)).unwrap();
+    let un = b
+        .next_outbound(at(10))
+        .unwrap()
+        .expect("an unsubscribe is due");
+    assert_eq!(un.kind(), OutboundKind::PushUnsubscribe);
+    assert!(!un.expects_reply());
+    assert!(matches!(
+        SyncIncoming::decode(&b.out[..un.len()]).unwrap(),
+        SyncIncoming::Unsubscribe(_)
+    ));
+    assert_eq!(b.syncer.next_deadline(), None);
+    // The subscribe's reply arriving after the cancel is stale.
+    let reply = subscribe_reply(SubscribeResponse::Success);
+    assert_eq!(
+        b.handle_reply(ob.token(), &reply, at(10)).unwrap(),
+        Inbound::Ignored(IgnoreReason::StaleToken)
+    );
+}

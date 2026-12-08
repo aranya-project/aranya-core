@@ -3,7 +3,7 @@
 use alloc::collections::BTreeMap;
 use core::time::Duration;
 
-use super::{HelloConfig, PeerConfig, SyncInstant};
+use super::{HelloConfig, PeerConfig, PushConfig, SyncInstant};
 use crate::{
     storage::GraphId,
     sync::{PeerCache, SyncRequester},
@@ -83,6 +83,19 @@ pub(crate) enum HelloRequest<T> {
     Cancel { due: T },
 }
 
+/// A push subscription we hold, or are tearing down, with a peer.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum PushRequest<T> {
+    /// Subscribed; a `Subscribe` goes out at `renew_at`, or never if
+    /// `None`.
+    Active {
+        cfg: PushConfig,
+        renew_at: Option<T>,
+    },
+    /// One `Unsubscribe` goes out at `due`, then the role is dropped.
+    Cancel { due: T },
+}
+
 /// Which timer fired.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DueKind {
@@ -94,14 +107,18 @@ pub(crate) enum DueKind {
     HelloSubscribe,
     /// Our hello unsubscribe is due.
     HelloUnsubscribe,
+    /// Our push subscribe is due to be sent or renewed.
+    PushSubscribe,
+    /// Our push unsubscribe is due.
+    PushUnsubscribe,
 }
 
 /// One peer-graph pair's sync state: an entry in the caller-supplied
 /// [`SyncSlots`].
 ///
 /// A slot holds the pair's poll schedule, the hello subscriptions in each
-/// direction, and the [`PeerCache`] recording what the peer is known to
-/// hold. A slot with nothing scheduled and no request in flight is not
+/// direction, our push subscription with the peer, and the [`PeerCache`]
+/// recording what the peer is known to hold. A slot with nothing scheduled and no request in flight is not
 /// polled. The contents are private; [`SyncSlots`]
 /// implementations only construct empty slots ([`new`](Self::new)) and key
 /// them by [`graph_id`](Self::graph_id) and [`peer`](Self::peer).
@@ -120,6 +137,8 @@ pub struct SyncSlot<A, T> {
     pub(crate) hello_sub: Option<HelloSubscriber<T>>,
     /// We subscribed to the peer's hellos.
     pub(crate) hello_req: Option<HelloRequest<T>>,
+    /// We subscribed to the peer's pushes.
+    pub(crate) push_req: Option<PushRequest<T>>,
 }
 
 impl<A, T> SyncSlot<A, T> {
@@ -137,6 +156,7 @@ impl<A, T> SyncSlot<A, T> {
             inflight: None,
             hello_sub: None,
             hello_req: None,
+            push_req: None,
         }
     }
 
@@ -183,7 +203,11 @@ impl<A, T> SyncSlot<A, T> {
             }
             HelloRequest::Cancel { due } => Some((due, DueKind::HelloUnsubscribe)),
         });
-        [self.poll_timer(), hello_sub, hello_req]
+        let push_req = self.push_req.and_then(|req| match req {
+            PushRequest::Active { renew_at, .. } => renew_at.map(|at| (at, DueKind::PushSubscribe)),
+            PushRequest::Cancel { due } => Some((due, DueKind::PushUnsubscribe)),
+        });
+        [self.poll_timer(), hello_sub, hello_req, push_req]
             .into_iter()
             .flatten()
     }
