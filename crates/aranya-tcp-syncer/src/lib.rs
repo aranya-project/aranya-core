@@ -271,13 +271,14 @@ where
         let len = match SyncIncoming::decode(data)? {
             SyncIncoming::Poll(_) => {
                 let mut client = self.client_state.lock().expect("poisoned");
-                // Answering commits nothing, so needs no sink or spill.
+                let mut sink_guard = self.sink.lock().expect("poisoned");
+                let spill_dir = self.spill_dir.as_path();
                 let mut cx = SyncContext {
                     client: &mut client,
-                    sink: &mut (),
+                    sink: sink_guard.deref_mut(),
                     buffers: &mut self.rt_buffers,
                     rng: &Rng,
-                    make_spill: (),
+                    make_spill: || LibcSpill::new(spill_dir),
                 };
                 match self.poller.handle_incoming(
                     peer_address,

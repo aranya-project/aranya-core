@@ -1013,6 +1013,7 @@ fn long_catch_up_is_pushed_back_to_back() {
     let g = seeded(&mut net, "a", 300);
     push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
     net.settle(at(0));
+    net.assert_same_head(g, "a", "b");
     let a = net.node("a");
     assert_eq!(a.pushed.len(), 301);
     assert_unique(&a.pushed);
@@ -1147,6 +1148,7 @@ fn failed_catch_up_push_is_not_retried_in_a_loop() {
     net.node("a").syncer.notify_local_change(g, at(2));
     net.settle(at(2));
     assert!(net.node("a").sent_of(OutboundKind::Push) > pushes + 2);
+    net.assert_same_head(g, "a", "b");
 }
 
 #[test]
@@ -1167,27 +1169,7 @@ fn renewal_resends_a_lost_push() {
     let before = net.node("a").pushed.len();
     net.settle(at(30));
     assert!(net.node("a").pushed.len() > before);
-}
-
-#[test]
-fn poll_with_reset_forgets_what_was_pushed() {
-    let mut net = Net::new(&["a", "b"]);
-    let g = seeded(&mut net, "a", 3);
-    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
-    net.settle(at(0));
-
-    // A first poll asks for a reset.
-    net.node("b")
-        .syncer
-        .add_peer("a", g, PeerConfig::immediate(), at(1))
-        .unwrap();
-    net.settle(at(1));
-
-    let before = net.node("a").pushed.len();
-    net.node("a").action(g, 10);
-    net.node("a").syncer.notify_local_change(g, at(2));
-    net.settle(at(2));
-    assert_eq!(net.node("a").pushed.len() - before, 5);
+    net.assert_same_head(g, "a", "b");
 }
 
 #[test]
@@ -1203,4 +1185,122 @@ fn push_subscribe_for_a_graph_we_lack_keeps_no_state() {
             .contains(&Inbound::Ignored(IgnoreReason::UnknownGraph))
     );
     assert_eq!(net.node("a").syncer.schedule.slot_count(), 0);
+}
+
+#[test]
+fn pushes_bring_the_subscriber_up_to_date() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    net.assert_same_head(g, "a", "b");
+    assert!(net.node("b").got.contains(&Inbound::Committed { count: 4 }));
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    net.settle(at(1));
+    net.assert_same_head(g, "a", "b");
+    assert_eq!(net.node("b").polls_sent(), 0);
+}
+
+#[test]
+fn push_from_a_peer_we_did_not_subscribe_to_is_ignored() {
+    let mut a = Node::new("a");
+    let g = a.new_graph();
+    a.action(g, 1);
+    let mut c = Node::new("c");
+    c.syncer.push_subscribe(&"a", g, push_cfg(), at(0)).unwrap();
+    let (ob, ..) = send_push_subscribe(&mut c, at(0));
+    let subscribe = c.out[..ob.len()].to_vec();
+    assert!(matches!(
+        a.handle_incoming("c", &subscribe, at(0)).unwrap(),
+        Inbound::Reply { .. }
+    ));
+    let push = a.next_outbound(at(0)).unwrap().expect("a push is due");
+    assert_eq!(push.kind(), OutboundKind::Push);
+    let push = a.out[..push.len()].to_vec();
+
+    let mut b = Node::new("b");
+    assert_eq!(
+        b.handle_incoming("a", &push, at(0)).unwrap(),
+        Inbound::Ignored(IgnoreReason::NotSubscribed)
+    );
+    assert!(b.head(g).is_none());
+    // The subscriber takes it, even before its subscribe's reply arrives.
+    assert_eq!(
+        c.handle_incoming("a", &push, at(0)).unwrap(),
+        Inbound::Committed { count: 2 }
+    );
+}
+
+#[test]
+fn lost_push_is_recovered_by_a_poll() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    // A first poll, so b's cache of a no longer asks for a reset.
+    net.node("b").syncer.sync_now(&"a", g, at(0)).unwrap();
+    net.settle(at(0));
+
+    // The push of command 10 goes out but never arrives.
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    let lost = net.node("a").next_outbound(at(1)).unwrap().expect("a push");
+    assert_eq!(lost.kind(), OutboundKind::Push);
+
+    // The next push builds on it, so the subscriber cannot apply it.
+    net.node("a").action(g, 11);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    let next = net.node("a").next_outbound(at(2)).unwrap().expect("a push");
+    let next = net.node("a").out[..next.len()].to_vec();
+    assert!(matches!(
+        net.node("b").handle_incoming("a", &next, at(2)),
+        Err(SyncerError::Client(ClientError::NoSuchParent(_)))
+    ));
+
+    // The missing parent makes it poll a, asking for a reset, and catch
+    // up; a forgets what it pushed.
+    net.settle(at(2));
+    net.assert_same_head(g, "a", "b");
+    assert_eq!(net.node("b").polls_sent(), 2);
+    let before = net.node("a").pushed.len();
+    net.node("a").action(g, 12);
+    net.node("a").syncer.notify_local_change(g, at(3));
+    net.settle(at(3));
+    net.assert_same_head(g, "a", "b");
+    assert!(net.node("a").pushed.len() - before > 1);
+}
+
+#[test]
+fn pushed_commands_are_not_pushed_back() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    push_subscribe(&mut net, "a", "b", g, push_cfg(), at(1));
+    net.settle(at(1));
+    assert!(net.node("b").pushed.is_empty());
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    net.assert_same_head(g, "a", "b");
+    assert!(net.node("b").pushed.is_empty(), "b pushed a's command back");
+}
+
+#[test]
+fn pushed_commands_are_pushed_on_to_our_subscribers() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    push_subscribe(&mut net, "c", "b", g, push_cfg(), at(1));
+    net.settle(at(1));
+    net.assert_same_head(g, "a", "c");
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    net.assert_same_head(g, "a", "c");
 }

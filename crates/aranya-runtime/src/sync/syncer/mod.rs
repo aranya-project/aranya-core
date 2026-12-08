@@ -10,7 +10,7 @@ use crate::{
     policy::{PolicyStore, Sink},
     storage::{GraphId, Spill, StorageError, StorageProvider},
     sync::{
-        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming,
+        HelloNotification, HelloSubscribe, HelloUnsubscribe, PeerCache, PollIncoming, PushIncoming,
         SubscribeIncoming, SubscribeResponse, SyncError, SyncHello, SyncIncoming, SyncRequester,
         SyncResponder,
     },
@@ -187,7 +187,8 @@ pub enum IgnoreReason {
     /// is answered instead.)
     SubscriberLimit,
     /// A hello from a peer not registered with
-    /// [`PeerConfig::sync_on_hello`].
+    /// [`PeerConfig::sync_on_hello`], or a push from a peer we have not
+    /// asked to push to us.
     NotSubscribed,
     /// A message kind the syncer does not handle yet.
     Unsupported,
@@ -733,7 +734,12 @@ where
     ///
     /// A push subscribe is answered with whether it was accepted; one for
     /// a graph we do not hold gets an empty reply and keeps no state.
-    pub fn handle_incoming<PS, SP, K, R, MS>(
+    ///
+    /// A push from a peer we asked to push to us is committed, and our own
+    /// subscribers hear of it. One that cannot be applied because an
+    /// earlier push was lost is an error, and a poll of the peer, asking it
+    /// to reset, becomes due to catch up.
+    pub fn handle_incoming<PS, SP, K, R, F, MS>(
         &mut self,
         peer: A,
         data: &[u8],
@@ -744,7 +750,10 @@ where
     where
         PS: PolicyStore,
         SP: StorageProvider,
+        K: Sink<PS::Effect>,
         R: Csprng,
+        F: Spill,
+        MS: Fn() -> Result<F, StorageError>,
     {
         match SyncIncoming::decode(data)? {
             SyncIncoming::Poll(poll) => self.answer_poll(peer, poll, cx, out),
@@ -765,7 +774,7 @@ where
                     .remove_push_subscriber(&peer, unsub.graph_id());
                 Ok(Inbound::Handled)
             }
-            SyncIncoming::Push(_) => Ok(Inbound::Ignored(IgnoreReason::Unsupported)),
+            SyncIncoming::Push(push) => self.receive_push(peer, push, now, cx),
         }
     }
 
@@ -1176,6 +1185,74 @@ where
             sub.next_push = Some(now);
         }
         Ok(Some(self.emit(graph_id, peer, OutboundKind::Push, len)))
+    }
+
+    /// Commits a push from `peer`, if we asked it to push to us, and
+    /// records what it shows the peer holds.
+    fn receive_push<PS, SP, K, R, F, MS>(
+        &mut self,
+        peer: A,
+        push: PushIncoming<'_>,
+        now: T,
+        cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
+    ) -> Result<Inbound, SyncerError>
+    where
+        PS: PolicyStore,
+        SP: StorageProvider,
+        K: Sink<PS::Effect>,
+        R: Csprng,
+        F: Spill,
+        MS: Fn() -> Result<F, StorageError>,
+    {
+        let graph_id = push.graph_id();
+        if !self.schedule.accepts_pushes_from(graph_id, &peer) {
+            return Ok(Inbound::Ignored(IgnoreReason::NotSubscribed));
+        }
+        let mut requester = SyncRequester::new_session_id(graph_id, push.session_id());
+        let Some(reply) = requester.receive_push(push)? else {
+            return Ok(Inbound::Handled);
+        };
+        if reply.commands().is_empty() {
+            return Ok(Inbound::Handled);
+        }
+        let mut trx = cx.client.transaction(graph_id);
+        let added = match cx.client.add_commands(
+            &mut trx,
+            cx.sink,
+            reply.commands(),
+            cx.buffers,
+            &cx.make_spill,
+        ) {
+            Ok(added) => added,
+            Err(err) => {
+                if matches!(err, ClientError::NoSuchParent(_)) {
+                    if let Some(cache) = self.schedule.cache_mut(graph_id, &peer) {
+                        cache.saw_missing_parent();
+                    }
+                    self.schedule.sync_now(&peer, graph_id, now)?;
+                }
+                return Err(err.into());
+            }
+        };
+        let changed = cx.client.commit(trx, cx.sink, cx.buffers, &cx.make_spill)?;
+        if let Some(cache) = self.schedule.cache_mut(graph_id, &peer) {
+            record_heads(
+                cx.client,
+                graph_id,
+                reply.addresses(),
+                cache,
+                &mut cx.buffers.traversal.primary,
+                cx.rng,
+            )?;
+        }
+        if changed {
+            self.schedule.notify_local_change(graph_id, now);
+        }
+        Ok(if added > 0 {
+            Inbound::Committed { count: added }
+        } else {
+            Inbound::Handled
+        })
     }
 
     // ---- hello ---------------------------------------------------------
