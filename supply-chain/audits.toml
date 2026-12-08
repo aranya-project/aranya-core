@@ -42,6 +42,11 @@ who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-deploy"
 delta = "0.4.5 -> 0.4.6"
 
+[[audits.curve25519-dalek]]
+who = "Jonathan Dygert <jdygert@spideroak.com>"
+criteria = "safe-to-deploy"
+delta = "5.0.0 -> 5.1.0"
+
 [[audits.deranged]]
 who = "Steve Sweetney <ssweetney@spideroak.com>"
 criteria = "safe-to-deploy"
@@ -223,6 +228,11 @@ who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-run"
 delta = "3.0.5 -> 3.0.7"
 
+[[audits.serde_json]]
+who = "Aleko Petkov <apetkov@spideroak.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.133 -> 1.0.157"
+
 [[audits.serde_test]]
 who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-run"
@@ -377,6 +387,11 @@ delta = "0.1.7 -> 0.1.8"
 who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-deploy"
 delta = "0.1.7 -> 0.1.8"
+
+[[audits.zmij]]
+who = "Aleko Petkov <apetkov@spideroak.com>"
+criteria = "safe-to-deploy"
+version = "1.0.23"
 
 [[audits.zrip]]
 who = "Chip Black <chip@spideroak.com>"

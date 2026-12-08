@@ -1,0 +1,319 @@
+//! Timer bookkeeping over the slot table.
+//!
+//! The schedule knows nothing about storage or the wire format. It owns the
+//! slots, decides which timer fires next, and reschedules or clears every
+//! timer it fires *before* reporting it, so a drain at a fixed `now`
+//! terminates. The [`Syncer`](super::Syncer) drives it and does the
+//! protocol work each [`Due`] item calls for.
+
+use super::{
+    Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
+    slots::{DueKind, Inflight},
+};
+use crate::{
+    storage::GraphId,
+    sync::{PeerCache, SyncRequester},
+};
+
+/// A poll that is due: the caller should send a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Due<A> {
+    pub(crate) graph_id: GraphId,
+    pub(crate) peer: A,
+}
+
+/// How a poll exchange ended.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PollResult {
+    /// The peer has nothing more for us.
+    Done,
+    /// The peer had more than fit in its reply; poll again now.
+    More,
+    /// The request or its reply failed.
+    Failed,
+}
+
+/// Applies one failed poll to `slot`: bumps the failure count and
+/// reschedules with backoff, or stops polling a one-shot peer that is out
+/// of retries.
+fn fail_poll<A, T: SyncInstant>(slot: &mut SyncSlot<A, T>, limits: &Limits, now: T) {
+    slot.inflight = None;
+    slot.failures = slot.failures.saturating_add(1);
+    if slot.config.interval.is_none() && slot.failures > limits.max_one_shot_retries {
+        slot.failures = 0;
+        slot.next_at = None;
+        return;
+    }
+    slot.next_at = now.checked_add_duration(limits.backoff(slot.failures, slot.config.interval));
+}
+
+#[derive(Debug)]
+pub(crate) struct Schedule<S> {
+    slots: S,
+    limits: Limits,
+}
+
+impl<S: SyncSlots> Schedule<S> {
+    pub(crate) fn new(limits: Limits, slots: S) -> Self {
+        Self {
+            slots,
+            limits: limits.normalized(),
+        }
+    }
+
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    // ---- slot plumbing ---------------------------------------------------
+
+    fn slot(&self, graph_id: GraphId, peer: &S::Peer) -> Option<&SyncSlot<S::Peer, S::Instant>> {
+        self.slots.get(graph_id, peer)
+    }
+
+    // ---- polling ---------------------------------------------------------
+
+    /// Registers (or reconfigures) `peer` for polling. A request already in
+    /// flight on the pair is kept.
+    pub(crate) fn add_peer(
+        &mut self,
+        peer: S::Peer,
+        graph_id: GraphId,
+        cfg: PeerConfig,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        let config = PeerConfig {
+            interval: cfg.interval.map(|iv| self.limits.clamp_delay(iv)),
+            ..cfg
+        };
+        let next_at = if config.sync_now {
+            Some(now)
+        } else {
+            config.interval.and_then(|iv| now.checked_add_duration(iv))
+        };
+        let slot = self.slots.get_or_insert(graph_id, &peer)?;
+        slot.config = config;
+        slot.next_at = next_at;
+        slot.failures = 0;
+        Ok(())
+    }
+
+    /// Forgets `peer`: its schedule, any request in flight, and its cache.
+    pub(crate) fn remove_peer(&mut self, peer: &S::Peer, graph_id: GraphId) {
+        self.slots.remove(graph_id, peer);
+    }
+
+    /// Schedules an immediate poll, keeping any recurring interval and
+    /// creating the slot on a miss. With a request in flight, the poll
+    /// follows its reply.
+    pub(crate) fn sync_now(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        self.slots.get_or_insert(graph_id, peer)?.next_at = Some(now);
+        Ok(())
+    }
+
+    /// A poll request went out; `inflight` awaits its reply.
+    pub(crate) fn poll_sent(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        inflight: Inflight<S::Instant>,
+    ) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer) {
+            slot.inflight = Some(inflight);
+        }
+    }
+
+    /// Takes the requester of the request `seq` names, if it is still the
+    /// one in flight. The poll timer stays disarmed until
+    /// [`poll_finished`](Self::poll_finished).
+    pub(crate) fn take_inflight(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        seq: u32,
+    ) -> Option<SyncRequester> {
+        let slot = self.slots.get_mut(graph_id, peer)?;
+        if slot.inflight.as_ref().is_none_or(|i| i.seq != seq) {
+            return None;
+        }
+        slot.inflight.take().map(|i| i.requester)
+    }
+
+    /// Fails the request `seq` names, if it is still the one in flight.
+    /// Returns whether it was.
+    pub(crate) fn fail_inflight(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        seq: u32,
+        now: S::Instant,
+    ) -> bool {
+        let limits = self.limits;
+        let Some(slot) = self.slots.get_mut(graph_id, peer) else {
+            return false;
+        };
+        let matches = slot.inflight.as_ref().is_some_and(|i| i.seq == seq);
+        if matches {
+            fail_poll(slot, &limits, now);
+        }
+        matches
+    }
+
+    /// Records how a poll exchange ended. Success resets backoff and keeps
+    /// the interval reschedule made when the poll fired; `More` makes the
+    /// next poll due now; failure applies backoff.
+    pub(crate) fn poll_finished(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        result: PollResult,
+        now: S::Instant,
+    ) {
+        let limits = self.limits;
+        let Some(slot) = self.slots.get_mut(graph_id, peer) else {
+            return;
+        };
+        match result {
+            PollResult::Done | PollResult::More => {
+                slot.inflight = None;
+                slot.failures = 0;
+                if result == PollResult::More {
+                    slot.next_at = Some(now);
+                }
+            }
+            PollResult::Failed => fail_poll(slot, &limits, now),
+        }
+    }
+
+    // ---- graph-wide ------------------------------------------------------
+
+    /// Drops every slot of `graph_id`.
+    pub(crate) fn remove_graph(&mut self, graph_id: GraphId) {
+        self.slots.retain(|slot| slot.graph_id() != graph_id);
+    }
+
+    /// Every peer with a slot, and its configuration.
+    pub(crate) fn peers(&self) -> impl Iterator<Item = (GraphId, &S::Peer, PeerConfig)> {
+        self.slots
+            .iter()
+            .map(|slot| (slot.graph_id(), slot.peer(), slot.config))
+    }
+
+    pub(crate) fn cache(&self, graph_id: GraphId, peer: &S::Peer) -> Option<&PeerCache> {
+        self.slot(graph_id, peer).map(|slot| &slot.cache)
+    }
+
+    pub(crate) fn cache_mut(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+    ) -> Option<&mut PeerCache> {
+        self.slots
+            .get_mut(graph_id, peer)
+            .map(|slot| &mut slot.cache)
+    }
+
+    /// The cache for `(graph_id, peer)`, creating its slot on a miss.
+    pub(crate) fn cache_or_insert(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+    ) -> Result<&mut PeerCache, OutOfSlots> {
+        Ok(&mut self.slots.get_or_insert(graph_id, peer)?.cache)
+    }
+
+    // ---- timers ----------------------------------------------------------
+
+    /// Whether the in-flight cap holds back due polls.
+    fn at_inflight_cap(&self) -> bool {
+        self.slots.iter().filter(|slot| slot.is_inflight()).count()
+            >= self.limits.max_inflight_polls
+    }
+
+    /// The earliest timer that can fire. While the in-flight cap is
+    /// reached, poll timers are skipped: they wait on a reply or timeout,
+    /// not on the clock.
+    pub(crate) fn next_deadline(&self) -> Option<S::Instant> {
+        let polls_allowed = !self.at_inflight_cap();
+        self.slots
+            .iter()
+            .filter_map(SyncSlot::timer)
+            .filter(|&(_, kind)| polls_allowed || kind != DueKind::Poll)
+            .map(|(at, _)| at)
+            .min()
+    }
+
+    /// Returns the earliest poll due at `now`, having rescheduled it.
+    /// Timeouts due at `now` are applied along the way.
+    pub(crate) fn next_due(&mut self, now: S::Instant) -> Option<Due<S::Peer>> {
+        loop {
+            let (kind, graph_id, peer) = self.select(now)?;
+            if let Some(due) = self.fire(kind, graph_id, peer, now) {
+                return Some(due);
+            }
+        }
+    }
+
+    /// Finds the earliest timer at or before `now` that may fire. Slot
+    /// order breaks exact ties.
+    fn select(&self, now: S::Instant) -> Option<(DueKind, GraphId, S::Peer)> {
+        let polls_allowed = !self.at_inflight_cap();
+        let mut best: Option<(S::Instant, DueKind, GraphId, S::Peer)> = None;
+        for slot in self.slots.iter() {
+            let Some((at, kind)) = slot.timer() else {
+                continue;
+            };
+            if at > now || (kind == DueKind::Poll && !polls_allowed) {
+                continue;
+            }
+            if best.as_ref().is_none_or(|&(b, ..)| at < b) {
+                best = Some((at, kind, slot.graph_id(), slot.peer().clone()));
+            }
+        }
+        best.map(|(_, kind, graph_id, peer)| (kind, graph_id, peer))
+    }
+
+    /// Reschedules or clears the fired timer. Returns the poll to send, or
+    /// `None` for a timer settled here (a timeout), which is also gone so a
+    /// rescan cannot select it again.
+    fn fire(
+        &mut self,
+        kind: DueKind,
+        graph_id: GraphId,
+        peer: S::Peer,
+        now: S::Instant,
+    ) -> Option<Due<S::Peer>> {
+        let limits = self.limits;
+        let slot = self.slots.get_mut(graph_id, &peer)?;
+        match kind {
+            DueKind::Poll => {
+                slot.next_at = slot
+                    .config
+                    .interval
+                    .and_then(|iv| now.checked_add_duration(iv));
+                Some(Due { graph_id, peer })
+            }
+            DueKind::PollTimeout => {
+                fail_poll(slot, &limits, now);
+                None
+            }
+        }
+    }
+
+    /// Number of slots in the table.
+    #[cfg(test)]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.iter().count()
+    }
+
+    /// Number of requests awaiting a reply.
+    #[cfg(test)]
+    pub(crate) fn inflight_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.is_inflight()).count()
+    }
+}
