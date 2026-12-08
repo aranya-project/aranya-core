@@ -30,8 +30,8 @@ use responder::SyncResponseMessage;
 pub use responder::{PeerCache, SyncResponder};
 pub use syncer::{
     FixedSlots, HeapSlots, HelloConfig, IgnoreReason, Inbound, Limits, LimitsBuilder, OutOfSlots,
-    Outbound, OutboundKind, PeerConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots, Syncer,
-    SyncerError, Ticks, Token,
+    Outbound, OutboundKind, PeerConfig, PushConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots,
+    Syncer, SyncerError, Ticks, Token,
 };
 use wire::{SubscribeResult, SyncHelloType, SyncType};
 

@@ -24,7 +24,7 @@ mod slots;
 mod tests;
 mod time;
 
-pub use config::{HelloConfig, Limits, LimitsBuilder, PeerConfig};
+pub use config::{HelloConfig, Limits, LimitsBuilder, PeerConfig, PushConfig};
 use schedule::{Action, Due, PollResult, Schedule, SubscriberLimitReached};
 use slots::Inflight;
 pub use slots::{FixedSlots, HeapSlots, OutOfSlots, SyncSlot, SyncSlots};
