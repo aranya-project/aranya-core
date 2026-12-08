@@ -1,0 +1,89 @@
+#![cfg(test)]
+
+use crate::{
+    data::{CaveatFailure::ConditionFailed, OperationId, ResourceId, Value},
+    engine::{EnforcementEngine, EnforcementEngineError, ShmData},
+    fake::{FakePolicyEngine, FakePolicyError, FakeResources, FakeShm},
+};
+
+const TEST_APPLICATION_ID: &[u8] = b"foo.application.id";
+
+fn fake_setup() -> (FakeShm<ShmData>, FakePolicyEngine, FakeResources) {
+    let shm = FakeShm::new();
+    let policy_engine = FakePolicyEngine::new(&shm);
+    let resources = FakeResources::new();
+    (shm, policy_engine, resources)
+}
+
+#[test]
+fn test_access() {
+    // Create SHM, fake policy engine, and fake resource
+    let (shm, policy_engine, resources) = fake_setup();
+
+    // Set up an enforcement engine and application
+    let mut engine = EnforcementEngine::new(&shm, policy_engine, resources);
+    let instance_id = engine.register_application_instance(TEST_APPLICATION_ID);
+
+    // The application asks for a capability
+    let resource_id = ResourceId::from(0);
+    let operation_id = OperationId::from(0);
+    let capability = engine
+        .request_capability(instance_id, resource_id, operation_id)
+        .expect("Granted");
+
+    // The application tries to use that capability. This call should fail.
+    let err = engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![Value::Integer(0)],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .unwrap_err();
+    assert!(matches!(err, EnforcementEngineError::CaveatFailed(0, ConditionFailed)));
+
+    // The application tries to use that capability. This call should succeed.
+    let v = engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![Value::Integer(1)],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .unwrap();
+    assert!(matches!(v, Value::Integer(42)));
+}
+
+#[test]
+fn test_bad_request() {
+    // Create SHM, fake policy engine, and fake resource
+    let (shm, policy_engine, resources) = fake_setup();
+
+    // Set up an enforcement engine and application
+    let mut engine = EnforcementEngine::new(&shm, policy_engine, resources);
+    let instance_id = engine.register_application_instance(TEST_APPLICATION_ID);
+
+    // Request a capability for an invalid resource
+    let resource_id = ResourceId::new(1);
+    let operation_id = OperationId::new(0);
+    let err = engine
+        .request_capability(instance_id, resource_id, operation_id)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        EnforcementEngineError::PolicyEngine(FakePolicyError::CapRequestRejected)
+    ));
+
+    // Request a capability for an invalid operation
+    let resource_id = ResourceId::new(0);
+    let operation_id = OperationId::new(1);
+    let err = engine
+        .request_capability(instance_id, resource_id, operation_id)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        EnforcementEngineError::PolicyEngine(FakePolicyError::CapRequestRejected)
+    ));
+}

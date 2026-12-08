@@ -72,10 +72,22 @@ who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-run"
 delta = "0.5.2 -> 0.5.4"
 
+[[audits.fugit]]
+who = "Chip Black <chip@spideroak.com>"
+criteria = "safe-to-deploy"
+version = "0.6.0"
+notes = "Just time math; no unsafe shortcuts."
+
 [[audits.futures-timer]]
 who = "Jonathan Dygert <jdygert@spideroak.com>"
 criteria = "safe-to-run"
 version = "3.0.3"
+
+[[audits.gcd]]
+who = "Chip Black <chip@spideroak.com>"
+criteria = "safe-to-deploy"
+version = "2.3.0"
+notes = "The library is just math."
 
 [[audits.hashbrown]]
 who = "Jonathan Dygert <jdygert@spideroak.com>"
