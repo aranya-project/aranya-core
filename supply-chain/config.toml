@@ -505,10 +505,6 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.ryu]]
-version = "1.0.18"
-criteria = "safe-to-deploy"
-
 [[exemptions.sec1]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
