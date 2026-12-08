@@ -12,7 +12,7 @@ use aranya_crypto::Rng;
 
 use super::*;
 use crate::{
-    MemSpill,
+    CmdId, MemSpill,
     storage::linear::testing::MemStorageProvider,
     sync::{HelloUnsubscribe, MAX_SYNC_MESSAGE_SIZE, SubscribeResponse, SyncIncoming},
     testing::protocol::{TestActions, TestPolicyStore, TestSink},
@@ -47,6 +47,8 @@ struct Node<S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>>
     sent: Vec<(OutboundKind, Peer)>,
     /// Every `Inbound` this node produced for a message or reply.
     got: Vec<Inbound>,
+    /// The commands in every push this node emitted, in order.
+    pushed: Vec<CmdId>,
 }
 
 impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
@@ -66,6 +68,7 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
             out: vec![0u8; MAX_SYNC_MESSAGE_SIZE],
             sent: Vec::new(),
             got: Vec::new(),
+            pushed: Vec::new(),
         }
     }
 
@@ -82,6 +85,17 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
         if let Some(ob) = &ob {
             assert!(!ob.is_empty(), "empty outbound");
             self.sent.push((ob.kind(), *ob.peer()));
+            if ob.kind() == OutboundKind::Push {
+                let SyncIncoming::Push(push) = SyncIncoming::decode(&self.out[..ob.len()])? else {
+                    panic!("a push outbound holds a push");
+                };
+                let mut requester = SyncRequester::new_session_id(ob.graph_id(), push.session_id());
+                let reply = requester
+                    .receive_push(push)?
+                    .expect("a push carries commands");
+                self.pushed
+                    .extend(reply.commands().iter().map(crate::Command::id));
+            }
         }
         Ok(ob)
     }
@@ -562,9 +576,11 @@ fn unsupported_messages_are_ignored() {
     let len = SubscribeResponse::Success.encode_to(&mut msg).unwrap();
     // Not a sync message at all.
     assert!(a.handle_incoming("b", &msg[..len], at(0)).is_err());
-    let len = SyncRequester::new(GraphId::from_bytes([1; 32]), Rng)
-        .unsubscribe(&mut msg)
-        .unwrap();
+    // A poll that opens no session names no graph.
+    let poll = crate::sync::wire::SyncType::Poll {
+        request: crate::sync::SyncRequestMessage::EndSession { session_id: 1 },
+    };
+    let len = postcard::to_slice(&poll, &mut msg).unwrap().len();
     assert_eq!(
         a.handle_incoming("b", &msg[..len], at(0)).unwrap(),
         Inbound::Ignored(IgnoreReason::Unsupported)
@@ -952,4 +968,239 @@ fn push_unsubscribe_stops_renewals() {
         b.handle_reply(ob.token(), &reply, at(10)).unwrap(),
         Inbound::Ignored(IgnoreReason::StaleToken)
     );
+}
+
+fn push_subscribe(
+    net: &mut Net,
+    sub: Peer,
+    publisher: Peer,
+    g: GraphId,
+    cfg: PushConfig,
+    now: Ticks,
+) {
+    net.node(sub)
+        .syncer
+        .push_subscribe(&publisher, g, cfg, now)
+        .unwrap();
+}
+
+fn assert_unique(ids: &[CmdId]) {
+    let distinct: BTreeSet<_> = ids.iter().collect();
+    assert_eq!(distinct.len(), ids.len(), "a command was pushed twice");
+}
+
+#[test]
+fn push_subscriber_catches_up_then_gets_each_change() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    assert!(net.node("b").got.contains(&Inbound::Handled));
+    assert_eq!(net.node("a").pushed.len(), 4);
+
+    assert_eq!(net.settle(at(1)), 0, "nothing changed, nothing pushed");
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    assert_eq!(net.node("a").pushed.len(), 5);
+    assert_unique(&net.node("a").pushed);
+}
+
+#[test]
+fn long_catch_up_is_pushed_back_to_back() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 300);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    let a = net.node("a");
+    assert_eq!(a.pushed.len(), 301);
+    assert_unique(&a.pushed);
+    assert!(a.sent_of(OutboundKind::Push) > 1);
+}
+
+#[test]
+fn push_subscribe_sample_is_not_pushed() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    net.node("b")
+        .syncer
+        .add_peer("a", g, PeerConfig::immediate(), at(0))
+        .unwrap();
+    net.settle(at(0));
+    net.assert_same_head(g, "a", "b");
+
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(1));
+    net.settle(at(1));
+    assert!(net.node("a").pushed.is_empty());
+}
+
+#[test]
+fn push_over_the_byte_budget_ends_the_subscription() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    let cfg = PushConfig {
+        duration: secs(60),
+        max_bytes: 100,
+    };
+    push_subscribe(&mut net, "b", "a", g, cfg, at(0));
+    net.settle(at(0));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Push), 0);
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    net.settle(at(1));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Push), 0);
+}
+
+#[test]
+fn unsubscribed_or_lapsed_push_subscriber_is_not_pushed() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let g = seeded(&mut net, "a", 3);
+    let cfg = PushConfig {
+        duration: secs(10),
+        max_bytes: 1 << 20,
+    };
+    push_subscribe(&mut net, "b", "a", g, cfg, at(0));
+    push_subscribe(&mut net, "c", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    // Stop renewing, so b's lease lapses at 10; c's would last to 60.
+    net.node("b").syncer.remove_peer(&"a", g);
+    net.node("c")
+        .syncer
+        .push_unsubscribe(&"a", g, at(1))
+        .unwrap();
+    net.settle(at(1));
+    let pushes = net.node("a").sent_of(OutboundKind::Push);
+
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(11));
+    net.settle(at(11));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Push), pushes);
+}
+
+#[test]
+fn push_subscriber_cap_refuses_new_subscribers() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let i = net.idx("a");
+    net.nodes[i] = Node::with_limits("a", Limits::builder().max_push_subs(1).build());
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    push_subscribe(&mut net, "c", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    assert!(net.node("b").got.contains(&Inbound::Handled));
+    assert!(net.node("c").got.contains(&Inbound::Refused));
+
+    // Renewing does not count against the cap.
+    net.node("b").got.clear();
+    net.settle(at(30));
+    assert!(net.node("b").got.contains(&Inbound::Handled));
+}
+
+#[test]
+fn failed_push_is_resent() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+
+    net.down.insert("b");
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    net.settle(at(1));
+    net.down.clear();
+
+    // With what was pushed forgotten, the next push carries everything
+    // since the subscriber's confirmed sample, which was empty.
+    let before = net.node("a").pushed.len();
+    net.node("a").action(g, 11);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    assert_eq!(net.node("a").pushed.len() - before, 6);
+}
+
+#[test]
+fn failed_catch_up_push_is_not_retried_in_a_loop() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    let cfg = PushConfig {
+        duration: secs(60),
+        max_bytes: u64::MAX,
+    };
+    push_subscribe(&mut net, "b", "a", g, cfg, at(0));
+    net.settle(at(0));
+
+    // A catch-up too long for one push, to a subscriber that cannot be
+    // reached: one push fails and no more follow.
+    net.down.insert("b");
+    for i in 10..310 {
+        net.node("a").action(g, i);
+    }
+    net.node("a").syncer.notify_local_change(g, at(1));
+    let pushes = net.node("a").sent_of(OutboundKind::Push);
+    net.settle(at(1));
+    assert_eq!(net.node("a").sent_of(OutboundKind::Push), pushes + 1);
+    net.down.clear();
+
+    // The next change pushes again.
+    net.node("a").action(g, 310);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    assert!(net.node("a").sent_of(OutboundKind::Push) > pushes + 2);
+}
+
+#[test]
+fn renewal_resends_a_lost_push() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+
+    // The push of command 10 goes out but never arrives.
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(1));
+    let lost = net.node("a").next_outbound(at(1)).unwrap().expect("a push");
+    assert_eq!(lost.kind(), OutboundKind::Push);
+    assert_eq!(net.settle(at(1)), 0);
+
+    // The renewal's sample lacks it, and what was pushed is forgotten.
+    let before = net.node("a").pushed.len();
+    net.settle(at(30));
+    assert!(net.node("a").pushed.len() > before);
+}
+
+#[test]
+fn poll_with_reset_forgets_what_was_pushed() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 3);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+
+    // A first poll asks for a reset.
+    net.node("b")
+        .syncer
+        .add_peer("a", g, PeerConfig::immediate(), at(1))
+        .unwrap();
+    net.settle(at(1));
+
+    let before = net.node("a").pushed.len();
+    net.node("a").action(g, 10);
+    net.node("a").syncer.notify_local_change(g, at(2));
+    net.settle(at(2));
+    assert_eq!(net.node("a").pushed.len() - before, 5);
+}
+
+#[test]
+fn push_subscribe_for_a_graph_we_lack_keeps_no_state() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = GraphId::from_bytes([7; 32]);
+    push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
+    net.settle(at(0));
+    assert_eq!(net.node("a").got, [Inbound::Reply { len: 0 }]);
+    assert!(
+        net.node("b")
+            .got
+            .contains(&Inbound::Ignored(IgnoreReason::UnknownGraph))
+    );
+    assert_eq!(net.node("a").syncer.schedule.slot_count(), 0);
 }

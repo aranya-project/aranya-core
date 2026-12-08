@@ -440,6 +440,14 @@ impl PollIncoming {
     pub fn graph_id(&self) -> Option<GraphId> {
         self.message.graph_id()
     }
+
+    /// Whether the requester asks us to forget what we know it holds.
+    pub(crate) fn requests_reset(&self) -> bool {
+        matches!(
+            self.message,
+            SyncRequestMessage::SyncRequest { reset: true, .. }
+        )
+    }
 }
 
 /// An opaque container for a received subscribe message.
