@@ -178,6 +178,9 @@ where
                     return Err(err);
                 }
             };
+            if !outbound.expects_reply() {
+                continue;
+            }
             let mut cx = SyncContext {
                 client: &mut *client,
                 sink: &mut *sink,
@@ -276,10 +279,13 @@ where
                     rng: &Rng,
                     make_spill: (),
                 };
-                match self
-                    .poller
-                    .handle_incoming(peer_address, data, &mut cx, target)?
-                {
+                match self.poller.handle_incoming(
+                    peer_address,
+                    data,
+                    Instant::now(),
+                    &mut cx,
+                    target,
+                )? {
                     Inbound::Reply { len } => len,
                     _ => 0,
                 }
