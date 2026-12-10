@@ -1,0 +1,3 @@
+use structs
+
+struct Foo { +FFIKey, wrapped: bytes }
