@@ -25,6 +25,13 @@ structs to run against the policy. As the actions and commands are
 executed, effects are printed to the configured output (`stdout` by
 default, or the file specified by `-o`).
 
+Each action or command runs with the flavor of the action called or of
+the command's base. The first one on a new graph must be `init`-flavored,
+and `init` cannot run on an existing graph. Commands are signed by the
+runner's device key, which is kept in the working directory; use
+`testing::device_key()` in a preamble to get its public half (e.g. to
+pass to an `init` action whose base's `get_key` returns it).
+
 For more information on how run files work, see the `runfile` module
 documentation.
 

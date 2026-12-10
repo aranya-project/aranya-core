@@ -21,6 +21,33 @@ use idam
 fact Device[dev: id]=>{key: bytes}
 ```
 
+## Bases
+
+Every command derives from a base, which determines its flavor and how the public part of its author's signing key pair is found.
+The `init` base carries the owner's key directly, since there are no facts yet. The `basic` base
+looks up the author's key in the `Device` fact.
+
+```policy
+base[init] BaseInit {
+    fields {
+        owner_key: bytes,
+    }
+
+    get_key(this, _dev: id) option[bytes] {
+        return Some(this.owner_key)
+    }
+}
+
+base[basic] BasicBase {
+    get_key(dev: id) option[bytes] {
+        return match query Device[dev: dev] {
+            Some(f) => Some(f.key)
+            None => None
+        }
+    }
+}
+```
+
 ## Team Creation
 
 This initializes a device with a given "owner key". This owner doesn't actually have any more
@@ -37,10 +64,6 @@ effect TeamCreated {
 }
 
 command Init with BaseInit {
-    fields {
-        owner_key: bytes,
-    }
-
     policy(this) {
         let device_id = device::current_device_id()
         finish {
@@ -59,7 +82,7 @@ Adding a user is a fairly simple operation of adding their key to the `Device` f
 ID is the id of this command. See `init.run`.
 
 ```policy
-action[null] add_user(new_user_key: bytes) {
+action[basic] add_user(new_user_key: bytes) {
     publish AddUser { new_user_key }
 }
 
@@ -80,7 +103,7 @@ command AddUser with BasicBase {
     policy(this, envelope) {
         let dev_id = envelope.command_id
         // Check that this device has not already been added
-        check !exists Device[dev: dev_id] else test_fail("no device")
+        check !exists Device[dev: dev_id] else test_fail("device already exists")
 
         finish {
             create Device[dev: dev_id]=>{key: this.new_user_key}
@@ -99,7 +122,7 @@ the command. You probably wouldn't want to do this in a real policy, but it is u
 testing. See `add_raw_device.run`.
 
 ```policy
-action[null] add_raw_device(device_id: id, device_key: bytes) {
+action[basic] add_raw_device(device_id: id, device_key: bytes) {
     publish AddDevice { device_id, device_key }
 }
 
@@ -114,7 +137,7 @@ command AddDevice with BasicBase {
     }
 
     policy(this) {
-        check !exists Device[dev: this.device_id] else test_fail("no device")
+        check !exists Device[dev: this.device_id] else test_fail("device already exists")
 
         finish {
             create Device[dev: this.device_id]=>{key: this.device_key}
@@ -132,7 +155,7 @@ This simply fetches the keys from the `Device` fact, or reports that the device 
 `get_raw_device.run` and `get_raw_device_not_found.run`.
 
 ```policy
-action[null] get_raw_device(device_id: id) {
+action[basic] get_raw_device(device_id: id) {
     publish GetDevice { device_id }
 }
 

@@ -33,8 +33,8 @@ pub struct PreambleIO<'o, CE, KS> {
 }
 
 impl<'o, CE, KS> PreambleIO<'o, CE, KS> {
-    pub fn new(engine: &'o mut CE, keystore: &'o mut KS) -> Self {
-        let testing_ffi = TestingFfi::new(keystore);
+    pub fn new(engine: &'o mut CE, keystore: &'o mut KS, device_key: &'o [u8]) -> Self {
+        let testing_ffi = TestingFfi::new(keystore, device_key);
         Self {
             engine: RefCell::new(engine),
             testing_ffi,

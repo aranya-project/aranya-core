@@ -106,9 +106,19 @@ pub enum RunFileError {
 #[derive(Debug, Clone)]
 pub enum PolicyRunnable {
     /// An action call
-    Action(String),
+    Action {
+        /// The name of the called action
+        name: Identifier,
+        /// The full call expression
+        expr: String,
+    },
     /// A command struct
-    Command(String),
+    Command {
+        /// The name of the command
+        name: Identifier,
+        /// The full struct expression
+        expr: String,
+    },
 }
 
 /// Partially parsed version of a policy file.
@@ -178,11 +188,17 @@ impl RunFile {
                             Ok(expr) => {
                                 // Successfully parsed an expression. Add it to the list of runnables.
                                 match expr.inner {
-                                    ExprKind::FunctionCall(_) => {
-                                        do_things.push(PolicyRunnable::Action(full_expression));
+                                    ExprKind::FunctionCall(call) => {
+                                        do_things.push(PolicyRunnable::Action {
+                                            name: call.name.inner,
+                                            expr: full_expression,
+                                        });
                                     }
-                                    ExprKind::NamedStruct(_) => {
-                                        do_things.push(PolicyRunnable::Command(full_expression));
+                                    ExprKind::NamedStruct(cmd) => {
+                                        do_things.push(PolicyRunnable::Command {
+                                            name: cmd.name.inner,
+                                            expr: full_expression,
+                                        });
                                     }
                                     _ => {
                                         return Err(SyntaxError::new(line_no,
@@ -235,10 +251,14 @@ impl RunFile {
     /// can use the `testing` FFI calls. The function is called and
     /// values are extracted from the machine after the function
     /// returns.
+    ///
+    /// `device_key` is the serialized public part of the runner device's
+    /// signing key pair, returned by `testing::device_key()`.
     pub fn get_preamble_values<CE: aranya_crypto::Engine, KS: KeyStore>(
         &self,
         crypto_engine: &mut CE,
         keystore: &mut KS,
+        device_key: &[u8],
     ) -> Result<Vec<(Identifier, Value)>, RunFileError> {
         let func_str = format!(
             r#"use testing
@@ -263,7 +283,7 @@ impl RunFile {
             .compile()?;
 
         let machine = Machine::from_module(module).expect("cannot get unsupported version");
-        let mut io = PreambleIO::new(crypto_engine, keystore);
+        let mut io = PreambleIO::new(crypto_engine, keystore, device_key);
         let mut rs = machine.create_run_state(
             &mut io,
             CommandContext::Policy(PolicyContext {
@@ -378,10 +398,13 @@ preamble:
         let rf = RunFile {
             file_path: "<generated>".into(),
             preamble: "let x = 3".into(),
-            do_things: vec![PolicyRunnable::Action("todo()".into())],
+            do_things: vec![PolicyRunnable::Action {
+                name: ident!("todo"),
+                expr: "todo()".into(),
+            }],
         };
         let v = rf
-            .get_preamble_values(&mut ce, &mut ks)
+            .get_preamble_values(&mut ce, &mut ks, &[])
             .expect("could not get preamble values");
         assert_eq!(&v, &[(ident!("x"), Value::Int(3))]);
     }
@@ -397,7 +420,7 @@ preamble:
         let (mut ce, mut ks) = test_prereqs();
 
         let rf = RunFile::from_reader(text.as_bytes(), "test.run").expect("parses correctly");
-        let r = rf.get_preamble_values(&mut ce, &mut ks);
+        let r = rf.get_preamble_values(&mut ce, &mut ks, &[]);
         assert_matches!(r, Err(RunFileError::PolicyParse(_)));
     }
 
@@ -412,7 +435,7 @@ preamble:
         let (mut ce, mut ks) = test_prereqs();
 
         let rf = RunFile::from_reader(text.as_bytes(), "test.run").expect("parses correctly");
-        let r = rf.get_preamble_values(&mut ce, &mut ks);
+        let r = rf.get_preamble_values(&mut ce, &mut ks, &[]);
         assert_matches!(r, Err(RunFileError::PolicyCompile(_)));
     }
 
@@ -427,7 +450,7 @@ preamble:
         let (mut ce, mut ks) = test_prereqs();
 
         let rf = RunFile::from_reader(text.as_bytes(), "test.run").expect("parses correctly");
-        let r = rf.get_preamble_values(&mut ce, &mut ks);
+        let r = rf.get_preamble_values(&mut ce, &mut ks, &[]);
         assert_matches!(r, Err(RunFileError::PolicyVm(_)));
     }
 
@@ -442,7 +465,7 @@ preamble:
         let (mut ce, mut ks) = test_prereqs();
 
         let rf = RunFile::from_reader(text.as_bytes(), "test.run").expect("parses correctly");
-        let r = rf.get_preamble_values(&mut ce, &mut ks);
+        let r = rf.get_preamble_values(&mut ce, &mut ks, &[]);
         assert_matches!(r, Err(RunFileError::PolicyVmPanic));
     }
 }

@@ -14,18 +14,18 @@ use std::{
     borrow::Cow,
     fs,
     io::Write,
-    ops::Range,
     path::{Path, PathBuf},
 };
 
 use anyhow::Context as _;
-use aranya_crypto::{Csprng, DeviceId, Engine, KeyStore, SigningKey, default::DefaultEngine};
+use aranya_crypto::{Csprng, Engine, KeyStore, default::DefaultEngine};
 use aranya_policy_compiler::{Compiler, validate::validate};
-use aranya_policy_lang::lang::parse_policy_document;
+use aranya_policy_lang::{ast, lang::parse_policy_document};
 use aranya_policy_vm::{Identifier, Machine, Value};
 use aranya_runtime::{
-    FlavorCtx, HeadSet, LocatedAddress, Policy as _, PolicyId, Segment as _, Sink as _,
-    Storage as _, StorageProvider as _, VmAction, vm_policy::SealCtx,
+    FlavorCtx, HeadSet, LocatedAddress, Perspective as _, Policy as _, PolicyId, Prior,
+    Segment as _, Sink as _, Storage as _, StorageProvider as _, VmAction,
+    vm_policy::{FLAVORS, SealCtx},
 };
 pub use io::testing_ffi;
 use policy::create_vmpolicy;
@@ -35,7 +35,7 @@ pub use runfile::RunFile;
 use sink::WriterSink;
 use working_directory::WorkingDirectory;
 
-use crate::{policy::FFI_MODULES, runfile::RunFileError};
+use crate::policy::FFI_MODULES;
 
 #[derive(Debug)]
 enum OutputDestination {
@@ -48,7 +48,45 @@ enum OutputDestination {
 struct RunSchedule<'a> {
     file_path: &'a Path,
     preamble_values: Vec<Value>,
-    thunk_range: Range<usize>,
+    thunks: Vec<Thunk>,
+}
+
+/// A generated thunk action.
+struct Thunk {
+    /// The thunk action's name.
+    name: Identifier,
+    /// The flavor of the thunk action, the same as what it calls.
+    flavor: Identifier,
+}
+
+/// Finds the flavor of the action called by, or the command published by,
+/// `runnable`. Runfiles list actions to call, but their flavors are defined in
+/// policy; we need to look up the flavors when constructing thunks.
+fn flavor_of<'p>(
+    policy: &'p ast::Policy,
+    runnable: &PolicyRunnable,
+) -> anyhow::Result<&'p Identifier> {
+    /// Finds the `kind` definition in `defs` called `name`.
+    fn find<'p, T>(
+        defs: &'p [T],
+        kind: &str,
+        name: &Identifier,
+        name_of: impl Fn(&T) -> &Identifier,
+    ) -> anyhow::Result<&'p T> {
+        defs.iter()
+            .find(|d| name_of(d) == name)
+            .with_context(|| format!("{kind} `{name}` is not defined"))
+    }
+
+    match runnable {
+        PolicyRunnable::Action { name, .. } => {
+            Ok(&find(&policy.actions, "action", name, |a| &a.name.inner)?.flavor)
+        }
+        PolicyRunnable::Command { name, .. } => {
+            let base = &find(&policy.commands, "command", name, |c| &c.name.inner)?.base;
+            Ok(&find(&policy.base_commands, "base", base, |b| &b.name.inner)?.flavor)
+        }
+    }
 }
 
 /// The core Policy Runner object
@@ -186,48 +224,63 @@ impl PolicyRunner {
         run_files: &'a [RunFile], // explicit argument so as to not borrow self
         crypto_engine: &mut CE,
         keystore: &mut KS,
+        device_key: &[u8],
     ) -> anyhow::Result<(Machine, Vec<RunSchedule<'a>>)>
     where
         CE: Engine,
         KS: KeyStore,
     {
+        // Parse the policy alone first so thunks can take the flavor of what they call.
+        let user_ast =
+            parse_policy_document(&self.policy).context("unable to parse policy document")?;
         let mut policy_doc = self.policy.clone();
         // Append generated policy thunks to the policy doc
         policy_doc.push_str("\n```policy\n");
         let mut thunk_counter = 0usize;
         tracing::debug!("Generating Policy Thunks");
-        let thunk_schedule: Result<Vec<_>, RunFileError> = run_files
+        let thunk_schedule: anyhow::Result<Vec<_>> = run_files
             .iter()
             .map(|run_file| {
-                let preamble_vars = run_file.get_preamble_values(crypto_engine, keystore)?;
+                let preamble_vars =
+                    run_file.get_preamble_values(crypto_engine, keystore, device_key)?;
                 // Prepare the action argument signatures
-                let action_args: String = preamble_vars
+                let action_args = preamble_vars
                     .iter()
-                    .map(|(i, v)| format!("{i} {}, ", v.type_name()))
-                    .collect();
-                let thunk_start = thunk_counter;
+                    .map(|(i, v)| format!("{i}: {}", v.type_name()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut thunks = Vec::with_capacity(run_file.do_things.len());
                 for policy_runnable in &run_file.do_things {
                     // Each thunk calls another action or publishes a command,
                     let action_body = match policy_runnable {
-                        PolicyRunnable::Action(call) => format!("action {call}"),
-                        PolicyRunnable::Command(cmd) => format!("publish {cmd}"),
+                        PolicyRunnable::Action { expr, .. } => format!("action {expr}"),
+                        PolicyRunnable::Command { expr, .. } => format!("publish {expr}"),
                     };
+                    // with the same flavor as what it calls,
+                    let flavor = flavor_of(&user_ast, policy_runnable)
+                        .with_context(|| format!("in {}", run_file.file_path.display()))?;
                     policy_doc.push_str(&format!(
                         r#"
-        action policy_runner_thunk_{thunk_counter}({action_args}) {{
+        action[{flavor}] policy_runner_thunk_{thunk_counter}({action_args}) {{
             {action_body}
         }}"#
                     ));
+                    let name = Identifier::try_from(format!("policy_runner_thunk_{thunk_counter}"))
+                        .context("thunk name should be a valid identifier")?;
+                    thunks.push(Thunk {
+                        name,
+                        flavor: flavor.clone(),
+                    });
                     // and they are sequentially numbered.
                     thunk_counter = thunk_counter
                         .checked_add(1)
                         .expect("should not overflow thunk counter");
                 }
-                // Each "schedule" captures a range of thunks for a given run file.
+                // Each "schedule" captures the thunks for a given run file.
                 Ok(RunSchedule {
                     file_path: &run_file.file_path,
                     preamble_values: preamble_vars.into_iter().map(|(_, v)| v).collect(),
-                    thunk_range: thunk_start..thunk_counter,
+                    thunks,
                 })
             })
             .collect();
@@ -238,6 +291,12 @@ impl PolicyRunner {
         let ast = parse_policy_document(&policy_doc).context("unable to parse policy document")?;
         let module = Compiler::new(&ast)
             .ffi_modules(&FFI_MODULES)
+            .flavors(&FLAVORS)
+            // The runner is a testing tool, so allow `test_fail()`.
+            .allow_test_fail(true)
+            // Every thunk takes all of its run file's preamble values,
+            // whether it uses them or not.
+            .allow_unused(true)
             .compile()
             .context("should be able to compile policy")?;
         tracing::debug!("Policy compiled successfully");
@@ -270,10 +329,28 @@ impl PolicyRunner {
         let device_id = self.working_directory.load_device_id(&rng)?;
         let mut crypto_engine = self.load_crypto_engine(rng)?;
         tracing::debug!("Crypto Engine loaded");
+        let signing_key = self
+            .working_directory
+            .load_signing_key(&crypto_engine, &mut keystore)?;
+        let device_key = postcard::to_allocvec(
+            &signing_key
+                .public()
+                .context("unable to get public signing key")?,
+        )
+        .context("unable to serialize public signing key")?;
+        // Commands are authored by this device and signed with its key.
+        let seal_ctx = SealCtx {
+            author: device_id,
+            key: signing_key,
+        };
 
         // Compile the policy with additional globals provided by the run files
-        let (machine, run_schedules) =
-            self.load_and_compile_policy(&self.run_files, &mut crypto_engine, &mut keystore)?;
+        let (machine, run_schedules) = self.load_and_compile_policy(
+            &self.run_files,
+            &mut crypto_engine,
+            &mut keystore,
+            &device_key,
+        )?;
         tracing::debug!("Policy VM loaded");
         let vm_policy = create_vmpolicy(machine, crypto_engine, keystore, device_id)?;
         tracing::debug!("Policy Runtime created");
@@ -325,28 +402,37 @@ impl PolicyRunner {
                 sink.mark(schedule.file_path)?;
             }
             tracing::debug!("Running {}", schedule.file_path.display());
-            for i in schedule.thunk_range {
-                let action_ident = Identifier::try_from(format!("policy_runner_thunk_{i}"))
-                    .with_context(|| format!("thunk {i} should be defined"))?;
-
+            for Thunk { name, flavor } in schedule.thunks {
+                // The runtime only accepts an `init` action on an empty
+                // graph, and every other action on a non-empty one.
+                let is_empty = matches!(perspective.head_address()?, Prior::None);
+                let flavor_ctx = match (flavor.as_str(), is_empty) {
+                    ("init", true) => FlavorCtx::Init {
+                        policy: self.policy.as_bytes(),
+                    },
+                    ("init", false) => anyhow::bail!(
+                        "`{}`: an `init` action can only run on a new graph",
+                        schedule.file_path.display()
+                    ),
+                    (_, true) => anyhow::bail!(
+                        "`{}`: the graph must be initialized with an `init` action first",
+                        schedule.file_path.display()
+                    ),
+                    ("basic", false) => FlavorCtx::Basic,
+                    ("ephemeral", false) => FlavorCtx::Ephemeral,
+                    (other, false) => anyhow::bail!(
+                        "`{}`: policy-runner cannot run `{other}`-flavored actions",
+                        schedule.file_path.display()
+                    ),
+                };
+                tracing::debug!("Calling {name}");
                 let action = VmAction {
-                    name: action_ident,
+                    name,
                     args: Cow::Borrowed(&schedule.preamble_values),
                 };
                 sink.begin();
-                tracing::debug!("Calling run schedule item {i}");
                 vm_policy
-                    .call_action(
-                        action,
-                        &mut perspective,
-                        &mut sink,
-                        // TODO(jdygert): How should the policy runner manage keys?
-                        &SealCtx {
-                            author: DeviceId::default(),
-                            key: SigningKey::new(aranya_crypto::Rng),
-                        },
-                        FlavorCtx::Basic,
-                    )
+                    .call_action(action, &mut perspective, &mut sink, &seal_ctx, flavor_ctx)
                     .inspect_err(|e| {
                         tracing::error!("VM Policy Error: {e}");
                         sink.rollback();

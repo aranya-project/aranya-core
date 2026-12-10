@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context as _, anyhow};
 use aranya_crypto::{
-    BaseId, Csprng, DeviceId,
+    BaseId, Csprng, DeviceId, Engine, KeyStoreExt as _, SigningKey, SigningKeyId,
     dangerous::spideroak_crypto::{import::Import, keys::SecretKey},
     keystore::fs_keystore,
 };
@@ -85,6 +85,12 @@ impl WorkingDirectory {
         self.base.join("device_id")
     }
 
+    /// The path to the stored ID of the device signing key, which lives
+    /// in the keystore
+    fn signing_key_id(&self) -> PathBuf {
+        self.base.join("signing_key_id")
+    }
+
     /// Utility function to create all necessary directories
     pub fn make_dirs(&self) -> anyhow::Result<()> {
         for d in [&self.keystore_dir(), &self.graph_dir()] {
@@ -119,6 +125,44 @@ impl WorkingDirectory {
                 Ok(device_id)
             }
             Err(err) => Err(err).context("unable to read Device ID"),
+        }
+    }
+
+    /// Loads the device signing key from the keystore or generates and
+    /// stores a new one.
+    pub fn load_signing_key<E: Engine>(
+        &self,
+        eng: &E,
+        keystore: &mut fs_keystore::Store,
+    ) -> anyhow::Result<SigningKey<E::CS>> {
+        let id_path = self.signing_key_id();
+        match fs::read(&id_path) {
+            Ok(buf) => {
+                let bytes = buf.try_into().map_err(|_| {
+                    anyhow!(
+                        "Stored signing key ID is not exactly {} bytes",
+                        size_of::<SigningKeyId>()
+                    )
+                })?;
+                let id = SigningKeyId::from_bytes(bytes);
+                let key = keystore
+                    .get_key(eng, id)
+                    .context("unable to load signing key")?
+                    .with_context(|| format!("signing key {id} is not in the keystore"))?;
+                tracing::debug!("loaded signing key {id}");
+                Ok(key)
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                tracing::debug!("generating signing key");
+                let key = SigningKey::new(eng);
+                let id = keystore
+                    .insert_key(eng, key.clone())
+                    .context("unable to store signing key")?;
+                fs::write(&id_path, id.as_bytes())?;
+                tracing::debug!("signing key ID saved to '{}'", id_path.display());
+                Ok(key)
+            }
+            Err(err) => Err(err).context("unable to read signing key ID"),
         }
     }
 

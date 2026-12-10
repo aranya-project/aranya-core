@@ -16,6 +16,12 @@
 //! Generate a random key. The secret portion of the key is stored
 //! in the keystore.
 //!
+//! ## `function device_key() bytes`
+//!
+//! The public part of the runner device's signing key pair. Commands
+//! are signed with the private part, so this is the key that verifies
+//! them.
+//!
 //! ## `function bytes_from_hex(hex_str: string) bytes`
 //!
 //! Convert a hex string into bytes. The number of hex digits must
@@ -46,13 +52,16 @@ pub struct TestingFfi<'o, KS> {
     // accessed concurrently while the preamble is being executed (which
     // would necessitate something like Arc<Mutex<KS>>).
     keystore: RefCell<&'o mut KS>,
+    // The public part of the runner device's signing key pair.
+    device_key: &'o [u8],
 }
 
 impl<'o, KS> TestingFfi<'o, KS> {
     #[doc(hidden)]
-    pub fn new(keystore: &'o mut KS) -> Self {
+    pub fn new(keystore: &'o mut KS, device_key: &'o [u8]) -> Self {
         Self {
             keystore: RefCell::new(keystore),
+            device_key,
         }
     }
 }
@@ -114,6 +123,15 @@ impl<'o, KS: KeyStore> TestingFfi<'o, KS> {
                 "Could not serialize pubkey".to_string(),
             ))
         })
+    }
+
+    #[ffi_export(def = "function device_key() bytes")]
+    pub fn device_key<E: Engine>(
+        &self,
+        _ctx: &CommandContext,
+        _eng: &E,
+    ) -> Result<Vec<u8>, MachineError> {
+        Ok(self.device_key.to_vec())
     }
 
     #[ffi_export(def = "function bytes_from_hex(hex_str: string) bytes")]
