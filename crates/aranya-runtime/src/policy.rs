@@ -199,7 +199,7 @@ pub enum CommandPlacement {
 }
 
 /// Associated data for an action of a certain flavor.
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum FlavorCtx<'a> {
     Init { policy: &'a [u8] },
     Basic,

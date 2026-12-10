@@ -591,7 +591,11 @@ pub trait Storage {
     }
 
     /// Writes the given perspective to a segment.
-    fn write(&mut self, perspective: Self::Perspective) -> Result<Self::Segment, StorageError>;
+    fn write(
+        &mut self,
+        perspective: Self::Perspective,
+        next_policy: Option<PolicyId>,
+    ) -> Result<Self::Segment, StorageError>;
 
     /// Writes the given fact perspective to a fact index.
     fn write_facts(
@@ -673,6 +677,9 @@ pub trait Segment {
 
     /// Returns the id for the policy used for this segment.
     fn policy(&self) -> PolicyId;
+
+    /// Returns the policy ID for a command following this segment.
+    fn next_policy(&self) -> PolicyId;
 
     /// Returns the prior locations for this segment.
     fn prior(&self) -> Prior<Location>;

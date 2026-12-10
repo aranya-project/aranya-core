@@ -85,7 +85,12 @@ struct SegmentRepr {
     offset: SegmentIndex,
     prior: Prior<Location>,
     parents: Prior<Address>,
-    policy: PolicyId,
+    /// The policy used to evaluate commands in this segment.
+    current_policy: PolicyId,
+    /// The policy used for descendants of this segment.
+    ///
+    /// Will differ from `current_policy` for segments ending with upgrade commands.
+    next_policy: PolicyId,
     /// Offset in file to associated fact index.
     facts: u64,
     /// Prior fact offset used to reconstruct facts within segment.
@@ -337,7 +342,8 @@ impl<W: Write> LinearStorage<W> {
             offset: SegmentIndex::new(offset),
             prior: Prior::None,
             parents: Prior::None,
-            policy: init.policy,
+            current_policy: init.policy,
+            next_policy: init.policy,
             facts,
             prior_facts: None,
             commands,
@@ -601,7 +607,10 @@ impl<F: Write> Storage for LinearStorage<F> {
         let command = segment
             .get_command(parent)
             .ok_or(StorageError::CommandOutOfBounds(parent))?;
-        let prior_facts: FactPerspectivePrior<F::ReadOnly> = if parent == segment.head_location()? {
+
+        let is_last = parent == segment.head_location()?;
+
+        let prior_facts: FactPerspectivePrior<F::ReadOnly> = if is_last {
             FactPerspectivePrior::FactIndex {
                 offset: segment.repr.facts.to_native(),
                 reader: self.writer.readonly(),
@@ -629,10 +638,16 @@ impl<F: Write> Storage for LinearStorage<F> {
         };
         let prior = Prior::Single(parent);
 
+        let policy = if is_last {
+            segment.repr.next_policy
+        } else {
+            segment.repr.current_policy
+        };
+
         let perspective = LinearPerspective::new(
             prior,
             Prior::Single(command.address()?),
-            segment.repr.policy,
+            policy,
             prior_facts,
             command
                 .max_cut()?
@@ -703,7 +718,7 @@ impl<F: Write> Storage for LinearStorage<F> {
 
         let parent = Prior::Merge(left_command.address()?, right_command.address()?);
 
-        if policy_id != left_segment.policy() && policy_id != right_segment.policy() {
+        if policy_id != left_segment.next_policy() && policy_id != right_segment.next_policy() {
             return Err(StorageError::PolicyMismatch);
         }
 
@@ -765,7 +780,11 @@ impl<F: Write> Storage for LinearStorage<F> {
         Ok(())
     }
 
-    fn write(&mut self, perspective: Self::Perspective) -> Result<Self::Segment, StorageError> {
+    fn write(
+        &mut self,
+        perspective: Self::Perspective,
+        next_policy: Option<PolicyId>,
+    ) -> Result<Self::Segment, StorageError> {
         // TODO(jdygert): Validate prior?
 
         let (facts, prior_facts) = self.write_facts_with_prior(perspective.facts)?;
@@ -786,7 +805,8 @@ impl<F: Write> Storage for LinearStorage<F> {
             offset: SegmentIndex::new(offset),
             prior: perspective.prior,
             parents: perspective.parents,
-            policy: perspective.policy,
+            current_policy: perspective.policy,
+            next_policy: next_policy.unwrap_or(perspective.policy),
             facts,
             prior_facts,
             commands,
@@ -829,7 +849,11 @@ impl<R: Read> Segment for LinearSegment<R> {
     }
 
     fn policy(&self) -> PolicyId {
-        self.repr.policy
+        self.repr.current_policy
+    }
+
+    fn next_policy(&self) -> PolicyId {
+        self.repr.next_policy
     }
 
     fn prior(&self) -> Prior<Location> {

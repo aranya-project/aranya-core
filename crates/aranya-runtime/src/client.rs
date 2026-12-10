@@ -330,7 +330,8 @@ where
         sink.begin();
         match policy.call_action(action, &mut perspective, sink, seal_ctx, FlavorCtx::Basic) {
             Ok(()) => {
-                let segment = storage.write(perspective)?;
+                let next_policy_id = None;
+                let segment = storage.write(perspective, next_policy_id)?;
                 let new_head = LocatedAddress {
                     id: segment.head_id(),
                     segment: segment.index(),

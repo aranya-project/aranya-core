@@ -89,8 +89,24 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     /// [`Self::session_heads`] reflect every accumulated command before
     /// committing (e.g. to advertise the frontier while syncing).
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
+        self.flush_impl(storage, None)
+    }
+
+    fn flush_with_upgrade(
+        &mut self,
+        storage: &mut SP::Storage,
+        next_policy: PolicyId,
+    ) -> Result<(), ClientError> {
+        self.flush_impl(storage, Some(next_policy))
+    }
+
+    fn flush_impl(
+        &mut self,
+        storage: &mut SP::Storage,
+        next_policy: Option<PolicyId>,
+    ) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
-            let segment = storage.write(p)?;
+            let segment = storage.write(p, next_policy)?;
             for p in segment.prior_addresses() {
                 self.heads.remove(&p.id);
             }
@@ -313,7 +329,19 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
                 return Err(e.into());
             }
         };
+
+        let next_policy_id = command
+            .policy()
+            .map(|p| policy_store.add_policy(p))
+            .transpose()?;
+
         perspective.add_command(command, priority)?;
+
+        if let Some(next_policy) = next_policy_id {
+            // Must start new segment after policy upgrade.
+            self.flush_with_upgrade(storage, next_policy)?;
+        }
+
         sink.commit();
 
         Ok(())
@@ -673,7 +701,7 @@ where
             braid,
         )?;
         perspective.add_command(&command, Priority::Merge)?;
-        let segment = storage.write(perspective)?;
+        let segment = storage.write(perspective, None)?;
         let loc = segment.head_location()?;
         Ok(LocatedAddress {
             id: segment.head_id(),
