@@ -779,13 +779,16 @@ mod test {
     /// command to a fact named `b"seq"`. At each point in the graph, the value
     /// of this fact should be equal to the ids in braid order of all facts up
     /// to that point.
-    struct SeqPolicy;
+    struct SeqPolicy {
+        fact_prefix: String,
+    }
 
     /// Name prefix marking finalize commands, mirroring the "q" quiet
     /// convention: [`SeqPolicy`] derives priorities from the command data
     /// (its name), so finalize-ness must be spelled in the name. A plain
     /// "f" stays a basic command.
     const FINALIZE_PREFIX: &[u8] = b"fff";
+    const UPGRADE_PREFIX: &[u8] = b"uuu";
 
     struct SeqCommand {
         id: CmdId,
@@ -799,12 +802,20 @@ mod test {
         type Policy = SeqPolicy;
         type Effect = Never;
 
-        fn add_policy(&mut self, _policy: &[u8]) -> Result<PolicyId, PolicyStoreError> {
-            Ok(PolicyId::default())
+        fn add_policy(&mut self, policy: &[u8]) -> Result<PolicyId, PolicyStoreError> {
+            if policy.is_empty() {
+                return Ok(PolicyId::default());
+            }
+            PolicyId::decode(policy).map_err(|_| PolicyStoreError::InvalidPolicy)
         }
 
-        fn get_policy(&mut self, _id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
-            Ok(SeqPolicy)
+        fn get_policy(&mut self, id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
+            let fact_prefix = if id == PolicyId::default() {
+                String::new()
+            } else {
+                short_b58(id)
+            };
+            Ok(SeqPolicy { fact_prefix })
         }
     }
 
@@ -827,6 +838,7 @@ mod test {
             );
 
             let data = command.bytes();
+            let fact_prefix = self.fact_prefix.as_bytes();
 
             // (q)uiet commmands do nothing to allow us to test commands which
             // do not modify facts.
@@ -837,8 +849,8 @@ mod test {
                     .expect("can query")
                     .as_deref()
                 {
-                    Some(seq) => [seq, b":", data].concat().into(),
-                    None => data.into(),
+                    Some(seq) => [seq, b":", fact_prefix, data].concat().into(),
+                    None => [fact_prefix, data].concat().into(),
                 };
                 facts
                     .insert("seq".into(), Keys::default(), value)
@@ -847,7 +859,11 @@ mod test {
 
             Ok(match command.parent() {
                 Prior::None => Priority::Init,
-                Prior::Single(_) if data.starts_with(FINALIZE_PREFIX) => Priority::Finalize,
+                Prior::Single(_)
+                    if data.starts_with(FINALIZE_PREFIX) || data.starts_with(UPGRADE_PREFIX) =>
+                {
+                    Priority::Finalize
+                }
                 // Use the last byte of the ID as priority, just so we can
                 // properly see the effects of braiding.
                 Prior::Single(_) => {
@@ -910,12 +926,13 @@ mod test {
         }
 
         fn policy(&self) -> Option<&[u8]> {
-            // We don't actually need any policy bytes, but the
-            // transaction/storage requires it on init commands.
-            match self.prior {
-                Prior::None => Some(b""),
-                _ => None,
+            if matches!(self.prior, Prior::None) {
+                return Some(b"");
             }
+            if let Some(rest) = self.data.as_bytes().strip_prefix(UPGRADE_PREFIX) {
+                return Some(rest);
+            }
+            None
         }
 
         fn bytes(&self) -> &[u8] {
@@ -1354,6 +1371,33 @@ mod test {
         };
         let err = gb.commit().expect_err("merge should fail");
         assert_matches!(err, ClientError::ParallelFinalize);
+    }
+
+    #[test]
+    fn test_policy_upgrade() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "i";
+            "i" < "a";
+            "i" < "b";
+            "i" < "x1" "uuu2";
+            "uuu2" < "c";
+            "uuu2" < "d";
+            "uuu2" < "e";
+            "d" "e" < "m" "x2" "uuu3";
+            "uuu3" < "f";
+            "uuu3" < "g";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("i")).unwrap();
+
+        #[cfg(feature = "graphviz")]
+        graphviz::dot(g, "policy_upgrade");
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq, "i:x1:uuu2:2e:2d:2x2:2uuu3:3g:3f:3c:3b:3a");
     }
 
     /// Priorities are derived at ingest — structurally for merge and init
