@@ -1216,6 +1216,50 @@ mod test {
         assert_eq!(seq, "a:b:c:d:e");
     }
 
+    /// A command repeated in one batch, while a perspective is open on top of
+    /// its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" < "c";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 2);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
+    /// A command repeated in one batch, while a merge perspective is open on
+    /// top of its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_merge_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" "x" < "m";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 1);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
     #[test]
     fn test_mid_braid_1() {
         let mut gb = graph! {
