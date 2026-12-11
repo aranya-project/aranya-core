@@ -310,7 +310,7 @@ where
                             sub.heads().iter(),
                             response_cache,
                             &mut self.rt_buffers.traversal.primary,
-                            &Rng,
+                            Rng,
                         )?;
                         SubscribeResponse::Success.encode_to(target)?
                     }
@@ -353,7 +353,7 @@ where
                             reply.addresses(),
                             response_cache,
                             &mut self.rt_buffers.traversal.primary,
-                            &Rng,
+                            Rng,
                         )?;
                     }
                     self.push(graph_id)?;

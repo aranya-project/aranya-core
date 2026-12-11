@@ -1,7 +1,7 @@
 #![allow(clippy::arithmetic_side_effects)]
 #![allow(clippy::unwrap_used)]
 
-use std::{array, hint::black_box, num::NonZeroU16, time::Duration};
+use std::{hint::black_box, num::NonZeroU16, time::Duration};
 
 use aranya_crypto::{
     CipherSuite, Csprng as _, DeviceId, OpenError, Random as _, Rng, SealError,
@@ -119,7 +119,7 @@ macro_rules! bench_impl {
 			let afc = shm::ReadState::open(path, Flag::OpenOnly, Mode::ReadWrite, MAX_CHANS)
 				.expect("should not fail");
 
-			let mut chans: [(SealCtx<CS<$aead, $kdf>>, OpenCtx<CS<$aead, $kdf>>); USED_CHANS] = array::from_fn(|_| {
+			let mut chans = boxed_array::<(SealCtx<CS<$aead, $kdf>>, OpenCtx<CS<$aead, $kdf>>), USED_CHANS>(|_| {
 				let label = LabelId::random(Rng);
 
 				// Use the same key to simplify the decryption
@@ -229,6 +229,15 @@ macro_rules! bench_impl {
 			}
 		}
 	};
+}
+
+fn boxed_array<T, const N: usize>(f: impl FnMut(usize) -> T) -> Box<[T; N]> {
+    (0..N)
+        .map(f)
+        .collect::<Box<[T]>>()
+        .try_into()
+        .ok()
+        .expect("correct size")
 }
 
 bench_impl!(bench_noop, NoopAead, HkdfSha256);
