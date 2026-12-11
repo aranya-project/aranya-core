@@ -91,9 +91,13 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         Ok(None)
     }
 
-    /// Write out the current perspective, if any, and record its head in
-    /// `self.heads`.
-    fn write_perspective(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
+    /// Write any in-flight perspective into a segment so all accumulated commands
+    /// are persisted and reflected in `self.heads`. Does NOT commit or braid.
+    ///
+    /// `commit` flushes automatically; callers only need this to make
+    /// [`Self::session_heads`] reflect every accumulated command before
+    /// committing (e.g. to advertise the frontier while syncing).
+    pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
             self.phead = None;
             self.pbase = Prior::None;
@@ -102,16 +106,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
                 .insert(segment.head_id(), segment.head_location()?);
         }
         Ok(())
-    }
-
-    /// Write any in-flight perspective into a segment so all accumulated commands
-    /// are persisted and reflected in `self.heads`. Does NOT commit or braid.
-    ///
-    /// `commit` flushes automatically; callers only need this to make
-    /// [`Self::session_heads`] reflect every accumulated command before
-    /// committing (e.g. to advertise the frontier while syncing).
-    pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
-        self.write_perspective(storage)
     }
 
     /// The frontier to advertise to a sync peer: the durable cache plus this
@@ -351,7 +345,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         MS: Fn() -> Result<F, StorageError>,
     {
         // Must always start a new perspective for merges.
-        self.write_perspective(storage)?;
+        self.flush(storage)?;
 
         let left_loc = self
             .locate(storage, left, &mut buffers.traversal.primary)?
@@ -415,7 +409,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         }
 
         // Write out the current perspective.
-        self.write_perspective(storage)?;
+        self.flush(storage)?;
 
         let loc = self
             .locate(storage, parent, buffer)?
