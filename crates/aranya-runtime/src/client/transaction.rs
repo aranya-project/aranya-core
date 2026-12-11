@@ -87,6 +87,9 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
             let segment = storage.write(p)?;
+            for p in segment.prior_addresses() {
+                self.heads.remove(&p.id);
+            }
             self.heads
                 .insert(segment.head_id(), segment.head_location()?);
         }
@@ -372,10 +375,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         // A merge's priority is fully determined by its structure.
         perspective.add_command(command, Priority::Merge)?;
 
-        // These are no longer heads of the transaction, since they are both covered by the merge
-        self.heads.remove(&left.id);
-        self.heads.remove(&right.id);
-
         self.perspective = Some(perspective);
 
         Ok(true)
@@ -417,8 +416,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         let p = self
             .perspective
             .insert(storage.get_linear_perspective(loc)?);
-
-        self.heads.remove(&parent.id);
 
         Ok(p)
     }
