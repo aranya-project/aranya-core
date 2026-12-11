@@ -153,6 +153,9 @@ impl Cmd<'_> {
                 CS::tuple_hash(
                     b"SignPolicyCommand-v2-Upgrade",
                     [
+                        // TODO(certified): Remove author
+                        // the author's public key
+                        author.as_bytes(),
                         // the type of command being signed
                         name.as_bytes(),
                         // the parent command

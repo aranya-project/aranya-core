@@ -358,7 +358,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
 
-        policy.validate_merge(command)?;
+        PS::Policy::validate_merge(command)?;
 
         // Braid commands from left and right into an ordered sequence.
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
@@ -636,7 +636,7 @@ where
         if left.id > right.id {
             mem::swap(&mut left, &mut right);
         }
-        let command = policy.merge(&mut buf, merge_ids)?;
+        let command = PS::Policy::merge(&mut buf, merge_ids)?;
 
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
             storage,
@@ -676,51 +676,23 @@ where
 /// deterministic, so a peer holding the same head set computes the same
 /// address, and a peer that already collapsed these heads (by writing a
 /// command on top) has this exact command committed in its graph.
-pub(crate) fn synthetic_head<S, PS>(
-    storage: &S,
-    policy_store: &mut PS,
-    heads: &HeadSet,
-) -> Result<Address, ClientError>
+pub(crate) fn synthetic_head<P>(heads: &HeadSet) -> Result<Address, ClientError>
 where
-    S: Storage,
-    PS: PolicyStore,
+    P: Policy,
 {
     if heads.len() == 1 {
         let only = heads.iter().next().assume("head set has one head")?;
         return Ok(only.address());
     }
 
-    // Each entry carries the policy chosen so far: virtual merges have no
-    // segment to read a policy id from, and a merge's policy is the
-    // max-serial policy of its inputs — the same choice `choose_policy`
-    // makes from segments in `collapse_heads`.
-    struct Entry<P> {
-        addr: Address,
-        policy: P,
-    }
+    let entries = heads.iter().map(LocatedAddress::address);
 
-    let entries = heads
-        .iter()
-        .map(|head| {
-            let (policy, _) = get_policy(storage, policy_store, head.location())?;
-            Ok(Entry {
-                addr: head.address(),
-                policy,
-            })
-        })
-        .collect::<Result<Vec<_>, ClientError>>()?;
-
-    let folded = fold_merge_pairs(entries, |left, right| {
-        let policy = core::cmp::max_by_key(left.policy, right.policy, Policy::serial);
-        let merge_ids = MergeIds::new(left.addr, right.addr).assume("merging different ids")?;
+    fold_merge_pairs(entries, |left, right| {
+        let merge_ids = MergeIds::new(left, right).assume("merging different ids")?;
         let mut buf = [0u8; MAX_COMMAND_LENGTH];
-        let command = policy.merge(&mut buf, merge_ids)?;
-        Ok(Entry {
-            addr: command.address()?,
-            policy,
-        })
-    })?;
-    Ok(folded.addr)
+        let command = P::merge(&mut buf, merge_ids)?;
+        Ok(command.address()?)
+    })
 }
 
 /// Select the policy from two locations with the greatest serial value.
@@ -730,11 +702,12 @@ fn choose_policy<PS: PolicyStore>(
     left: Location,
     right: Location,
 ) -> Result<(PS::Policy, PolicyId), ClientError> {
-    Ok(core::cmp::max_by_key(
-        get_policy(storage, policy_store, left)?,
-        get_policy(storage, policy_store, right)?,
-        |(p, _)| p.serial(),
-    ))
+    let left = get_policy(storage, policy_store, left)?;
+    let right = get_policy(storage, policy_store, right)?;
+    if left.1 != right.1 {
+        bug!("merging different policies, should be unreachable?");
+    }
+    Ok(left)
 }
 
 fn get_policy<PS: PolicyStore>(
@@ -805,10 +778,6 @@ mod test {
         type Effect = Never;
         type Command<'a> = SeqCommand;
 
-        fn serial(&self) -> u32 {
-            0
-        }
-
         fn call_rule(
             &self,
             command: &impl Command,
@@ -864,7 +833,6 @@ mod test {
         }
 
         fn merge<'a>(
-            &self,
             _target: &'a mut [u8],
             ids: MergeIds,
         ) -> Result<Self::Command<'a>, PolicyError> {
@@ -875,7 +843,7 @@ mod test {
             Ok(SeqCommand::new(id, Prior::Merge(left, right)))
         }
 
-        fn validate_merge(&self, _command: &impl Command) -> Result<(), PolicyError> {
+        fn validate_merge(_command: &impl Command) -> Result<(), PolicyError> {
             // No validation to allow `"a" "b" < "m"` in `graph!` dsl.
             Ok(())
         }

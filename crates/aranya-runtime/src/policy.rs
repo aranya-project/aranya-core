@@ -146,10 +146,6 @@ pub trait Policy {
     type Effect;
     type Command<'a>: Command;
 
-    /// Policies have a serial number which can be used to order them.
-    /// This is used to support inband policy upgrades.
-    fn serial(&self) -> u32;
-
     /// Evaluate a command at the given perspective. If the command is accepted, effects may
     /// be emitted to the sink and facts may be written to the perspective. Returns an error
     /// for a rejected command.
@@ -181,20 +177,16 @@ pub trait Policy {
 
     /// Produces a merge message serialized to target. The `struct` representing the
     /// Command is returned.
-    fn merge<'a>(
-        &self,
-        target: &'a mut [u8],
-        ids: MergeIds,
-    ) -> Result<Self::Command<'a>, PolicyError>;
+    fn merge<'a>(target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError>;
 
     /// Validate a merge command.
-    fn validate_merge(&self, command: &impl Command) -> Result<(), PolicyError> {
+    fn validate_merge(command: &impl Command) -> Result<(), PolicyError> {
         let ids = match command.parent() {
             crate::Prior::Merge(left, right) => MergeIds::from_ordered(left, right),
             _ => None,
         }
         .ok_or(PolicyError::Panic)?;
-        let id = self.merge(&mut [0u8; MAX_COMMAND_LENGTH], ids)?.id();
+        let id = Self::merge(&mut [0u8; MAX_COMMAND_LENGTH], ids)?.id();
         if command.id() == id {
             Ok(())
         } else {
@@ -262,10 +254,6 @@ mod impls {
         type Effect = P::Effect;
         type Command<'a> = P::Command<'a>;
 
-        fn serial(&self) -> u32 {
-            P::serial(self)
-        }
-
         fn call_rule(
             &self,
             command: &impl Command,
@@ -288,11 +276,10 @@ mod impls {
         }
 
         fn merge<'a>(
-            &self,
             target: &'a mut [u8],
             ids: super::MergeIds,
         ) -> Result<Self::Command<'a>, PolicyError> {
-            P::merge(self, target, ids)
+            P::merge(target, ids)
         }
     }
 
