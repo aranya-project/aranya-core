@@ -9,10 +9,10 @@ use tracing::{error, instrument, warn};
 
 use super::braiding;
 use crate::{
-    Address, BraidBuffer, ClientError, CmdId, Command, CommandExt as _, GraphId, Location,
-    MAX_COMMAND_LENGTH, MergeIds, Perspective as _, Policy, PolicyError, PolicyId, PolicyStore,
-    Prior, Priority, Revertable as _, RuntimeBuffers, Segment as _, Sink, Storage, StorageError,
-    StorageProvider, TraversalBuffer,
+    Address, BraidBuffer, ClientError, CmdId, Command, CommandExt as _, GraphId, InvalidMerge,
+    Location, MAX_COMMAND_LENGTH, MergeIds, Perspective as _, Policy, PolicyError, PolicyId,
+    PolicyStore, Prior, Priority, Revertable as _, RuntimeBuffers, Segment as _, Sink, Storage,
+    StorageError, StorageProvider, TraversalBuffer,
     policy::{CommandPlacement, NullSink},
     storage::{HeadSet, HeadSetOffset, LocatedAddress, Spill},
     sync::{PeerCache, SessionHeads},
@@ -333,6 +333,8 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         F: Spill,
         MS: Fn() -> Result<F, StorageError>,
     {
+        validate_merge::<PS::Policy>(command)?;
+
         // Must always start a new perspective for merges.
         if let Some(p) = Option::take(&mut self.perspective) {
             let seg = storage.write(p)?;
@@ -353,12 +355,10 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             || storage.is_ancestor(left_loc, right_loc, &mut buffers.traversal.primary)?
             || storage.is_ancestor(right_loc, left_loc, &mut buffers.traversal.primary)?
         {
-            return Err(ClientError::InvalidMerge);
+            return Err(InvalidMerge::SequentialParents.into());
         }
 
         let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
-
-        PS::Policy::validate_merge(command)?;
 
         // Braid commands from left and right into an ordered sequence.
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
@@ -488,6 +488,30 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         Ok(storage)
     }
+}
+
+/// Validate that a merge command has ordered parents and the correct ID.
+fn validate_merge<P: Policy>(command: &impl Command) -> Result<(), ClientError> {
+    #[cfg(feature = "testing")]
+    if P::BYPASS_MERGE_VALIDATION_FOR_TESTING {
+        return Ok(());
+    }
+
+    // Assume we are called with a merge command.
+    let Prior::Merge(left, right) = command.parent() else {
+        bug!("validating a merge command")
+    };
+
+    // Ensure parents are ordered.
+    let merge_ids = MergeIds::from_ordered(left, right)?;
+
+    // Ensure ID is correct.
+    let expected_merge_id = P::merge(&mut [0u8; MAX_COMMAND_LENGTH], merge_ids)?.id();
+    if command.id() != expected_merge_id {
+        return Err(InvalidMerge::BadId.into());
+    }
+
+    Ok(())
 }
 
 /// Braid `heads` together and fold every braided command into a fact index
@@ -843,10 +867,8 @@ mod test {
             Ok(SeqCommand::new(id, Prior::Merge(left, right)))
         }
 
-        fn validate_merge(_command: &impl Command) -> Result<(), PolicyError> {
-            // No validation to allow `"a" "b" < "m"` in `graph!` dsl.
-            Ok(())
-        }
+        // No validation to allow `"a" "b" < "m"` in `graph!` dsl.
+        const BYPASS_MERGE_VALIDATION_FOR_TESTING: bool = true;
     }
 
     impl SeqCommand {
@@ -2101,7 +2123,7 @@ mod test {
             };
             let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
             assert!(
-                matches!(res, Err(ClientError::InvalidMerge)),
+                matches!(res, Err(ClientError::InvalidMerge(_))),
                 "merge({l},{r}) -> {res:?}"
             );
             gb.commit().unwrap();
@@ -2129,7 +2151,7 @@ mod test {
             };
             let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
             assert!(
-                matches!(res, Err(ClientError::InvalidMerge)),
+                matches!(res, Err(ClientError::InvalidMerge(_))),
                 "merge({l},{r}) -> {res:?}"
             );
             gb.commit().unwrap();

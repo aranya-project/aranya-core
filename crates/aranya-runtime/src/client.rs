@@ -46,16 +46,28 @@ pub enum ClientError {
     /// split into two separate graph states which can never successfully sync.
     #[error("found parallel finalize commands during braid")]
     ParallelFinalize,
-    /// A merge command's parents are not concurrent: one is an ancestor
-    /// of the other, or they are the same command.
-    #[error("merge parents are not concurrent")]
-    InvalidMerge,
+    #[error("invalid merge command")]
+    InvalidMerge(#[from] InvalidMerge),
     #[error("concurrent transaction usage")]
     ConcurrentTransaction,
     #[error("this client cannot author commands")]
     NotAnAuthor,
     #[error(transparent)]
     Bug(#[from] Bug),
+}
+
+/// Describes an invalid merge command.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidMerge {
+    #[error("the parents are the same")]
+    EqualParents,
+    #[error("the parents are not in the correct order")]
+    UnorderedParents,
+    #[error("the parents are sequential")]
+    SequentialParents,
+    #[error("the ID is not correct")]
+    BadId,
 }
 
 /// Keeps track of client graph state.

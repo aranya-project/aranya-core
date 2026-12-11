@@ -5,12 +5,14 @@
 
 pub mod store;
 
+use core::cmp::Ordering;
+
 pub use aranya_crypto::PolicyId;
 use buggy::Bug;
 
 pub use self::store::ByteStore;
 use crate::{
-    Address, MAX_COMMAND_LENGTH,
+    Address, InvalidMerge,
     command::{CmdId, Command, Priority},
     storage::{FactPerspective, Perspective},
 };
@@ -106,7 +108,6 @@ pub struct MergeIds {
 impl MergeIds {
     /// Create [`MergeIds`] by ordering two [`Address`]s and ensuring they are different.
     pub fn new(a: Address, b: Address) -> Option<Self> {
-        use core::cmp::Ordering;
         match a.id.cmp(&b.id) {
             Ordering::Less => Some(Self { left: a, right: b }),
             Ordering::Equal => None,
@@ -115,11 +116,11 @@ impl MergeIds {
     }
 
     /// Create [`MergeIds`] from two [`Address`]s which must already be ordered.
-    pub fn from_ordered(left: Address, right: Address) -> Option<Self> {
-        if left < right {
-            Some(Self { left, right })
-        } else {
-            None
+    pub fn from_ordered(left: Address, right: Address) -> Result<Self, InvalidMerge> {
+        match left.id.cmp(&right.id) {
+            Ordering::Less => Ok(Self { left, right }),
+            Ordering::Equal => Err(InvalidMerge::EqualParents),
+            Ordering::Greater => Err(InvalidMerge::UnorderedParents),
         }
     }
 }
@@ -179,20 +180,11 @@ pub trait Policy {
     /// Command is returned.
     fn merge<'a>(target: &'a mut [u8], ids: MergeIds) -> Result<Self::Command<'a>, PolicyError>;
 
-    /// Validate a merge command.
-    fn validate_merge(command: &impl Command) -> Result<(), PolicyError> {
-        let ids = match command.parent() {
-            crate::Prior::Merge(left, right) => MergeIds::from_ordered(left, right),
-            _ => None,
-        }
-        .ok_or(PolicyError::Panic)?;
-        let id = Self::merge(&mut [0u8; MAX_COMMAND_LENGTH], ids)?.id();
-        if command.id() == id {
-            Ok(())
-        } else {
-            Err(PolicyError::Panic)
-        }
-    }
+    /// Whether to bypass merge ID validation for testing purposes.
+    ///
+    /// This is useful when manually constructing graphs with simple IDs.
+    #[cfg(feature = "testing")]
+    const BYPASS_MERGE_VALIDATION_FOR_TESTING: bool = false;
 }
 
 #[derive(Copy, Clone, Debug)]
