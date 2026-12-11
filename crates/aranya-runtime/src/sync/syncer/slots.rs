@@ -3,10 +3,10 @@
 use alloc::collections::BTreeMap;
 use core::time::Duration;
 
-use super::{HelloConfig, PeerConfig, SyncInstant};
+use super::{HelloConfig, PeerConfig, PushConfig, SyncInstant};
 use crate::{
     storage::GraphId,
-    sync::{PeerCache, SyncRequester},
+    sync::{PeerCache, SyncRequester, responder::PushStream},
 };
 
 /// The caller-supplied [`SyncSlots`] have no room for another peer-graph
@@ -83,6 +83,49 @@ pub(crate) enum HelloRequest<T> {
     Cancel { due: T },
 }
 
+/// A peer that subscribed to our pushes.
+#[derive(Debug)]
+pub(crate) struct PushSubscriber<T> {
+    /// When the subscription lapses; `None` if never.
+    pub(crate) expires_at: Option<T>,
+    /// Bytes we may still push; a push that does not fit ends the
+    /// subscription.
+    pub(crate) remaining: u64,
+    /// When the next push goes out; `None` if none is due.
+    pub(crate) next_push: Option<T>,
+    /// What is being pushed, and what earlier pushes carried.
+    pub(crate) stream: PushStream,
+}
+
+impl<T: Copy + Ord> PushSubscriber<T> {
+    /// The subscriber's timer: the next push or the lapse, whichever is
+    /// sooner.
+    pub(crate) fn timer(&self) -> Option<T> {
+        [self.next_push, self.expires_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Whether the subscription has lapsed at `now`.
+    pub(crate) fn lapsed(&self, now: T) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+}
+
+/// A push subscription we hold, or are tearing down, with a peer.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum PushRequest<T> {
+    /// Subscribed; a `Subscribe` goes out at `renew_at`, or never if
+    /// `None`.
+    Active {
+        cfg: PushConfig,
+        renew_at: Option<T>,
+    },
+    /// One `Unsubscribe` goes out at `due`, then the role is dropped.
+    Cancel { due: T },
+}
+
 /// Which timer fired.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DueKind {
@@ -94,14 +137,20 @@ pub(crate) enum DueKind {
     HelloSubscribe,
     /// Our hello unsubscribe is due.
     HelloUnsubscribe,
+    /// A push to a subscriber is due, or its subscription lapsed.
+    Push,
+    /// Our push subscribe is due to be sent or renewed.
+    PushSubscribe,
+    /// Our push unsubscribe is due.
+    PushUnsubscribe,
 }
 
 /// One peer-graph pair's sync state: an entry in the caller-supplied
 /// [`SyncSlots`].
 ///
-/// A slot holds the pair's poll schedule, the hello subscriptions in each
-/// direction, and the [`PeerCache`] recording what the peer is known to
-/// hold. A slot with nothing scheduled and no request in flight is not
+/// A slot holds the pair's poll schedule, the hello and push subscriptions
+/// in each direction, and the [`PeerCache`] recording what the peer is
+/// known to hold. A slot with nothing scheduled and no request in flight is not
 /// polled. The contents are private; [`SyncSlots`]
 /// implementations only construct empty slots ([`new`](Self::new)) and key
 /// them by [`graph_id`](Self::graph_id) and [`peer`](Self::peer).
@@ -120,6 +169,10 @@ pub struct SyncSlot<A, T> {
     pub(crate) hello_sub: Option<HelloSubscriber<T>>,
     /// We subscribed to the peer's hellos.
     pub(crate) hello_req: Option<HelloRequest<T>>,
+    /// The peer subscribed to our pushes.
+    pub(crate) push_sub: Option<PushSubscriber<T>>,
+    /// We subscribed to the peer's pushes.
+    pub(crate) push_req: Option<PushRequest<T>>,
 }
 
 impl<A, T> SyncSlot<A, T> {
@@ -137,6 +190,8 @@ impl<A, T> SyncSlot<A, T> {
             inflight: None,
             hello_sub: None,
             hello_req: None,
+            push_sub: None,
+            push_req: None,
         }
     }
 
@@ -183,7 +238,16 @@ impl<A, T> SyncSlot<A, T> {
             }
             HelloRequest::Cancel { due } => Some((due, DueKind::HelloUnsubscribe)),
         });
-        [self.poll_timer(), hello_sub, hello_req]
+        let push_sub = self
+            .push_sub
+            .as_ref()
+            .and_then(PushSubscriber::timer)
+            .map(|at| (at, DueKind::Push));
+        let push_req = self.push_req.and_then(|req| match req {
+            PushRequest::Active { renew_at, .. } => renew_at.map(|at| (at, DueKind::PushSubscribe)),
+            PushRequest::Cancel { due } => Some((due, DueKind::PushUnsubscribe)),
+        });
+        [self.poll_timer(), hello_sub, hello_req, push_sub, push_req]
             .into_iter()
             .flatten()
     }

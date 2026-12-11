@@ -30,8 +30,8 @@ use responder::SyncResponseMessage;
 pub use responder::{PeerCache, SyncResponder};
 pub use syncer::{
     FixedSlots, HeapSlots, HelloConfig, IgnoreReason, Inbound, Limits, LimitsBuilder, OutOfSlots,
-    Outbound, OutboundKind, PeerConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots, Syncer,
-    SyncerError, Ticks, Token,
+    Outbound, OutboundKind, PeerConfig, PushConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots,
+    Syncer, SyncerError, Ticks, Token,
 };
 use wire::{SubscribeResult, SyncHelloType, SyncType};
 
@@ -439,6 +439,14 @@ impl PollIncoming {
     /// session-opening request does).
     pub fn graph_id(&self) -> Option<GraphId> {
         self.message.graph_id()
+    }
+
+    /// Whether the requester asks us to forget what we know it holds.
+    pub(crate) fn requests_reset(&self) -> bool {
+        matches!(
+            self.message,
+            SyncRequestMessage::SyncRequest { reset: true, .. }
+        )
     }
 }
 

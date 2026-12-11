@@ -10,26 +10,23 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     ops::DerefMut as _,
     sync::{Arc, Mutex, mpsc},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
-use anyhow::Result;
-use aranya_crypto::{Csprng as _, Rng};
+use anyhow::{Result, bail};
+use aranya_crypto::Rng;
 use aranya_runtime::{
-    ClientError, ClientState, Inbound, LibcSpill, Limits, MAX_SYNC_MESSAGE_SIZE, RuntimeBuffers,
-    SubscribeResponse, SyncContext, SyncError, SyncIncoming, SyncRequester, SyncResponder,
+    ClientState, Inbound, LibcSpill, Limits, MAX_SYNC_MESSAGE_SIZE, PushConfig, RuntimeBuffers,
+    SyncContext, SyncError, SyncIncoming,
     policy::{PolicyStore, Sink},
     storage::{GraphId, StorageProvider},
 };
-
-/// Schedules this syncer's polls and holds its peer caches.
-type Poller = aranya_runtime::Syncer<SocketAddr, Instant>;
-use buggy::{BugExt as _, bug};
-use heapless::index_map::FnvIndexMap;
+use buggy::BugExt as _;
 use tracing::error;
 
-/// FNVIndexMap requires that the size be a power of 2.
-const MAXIMUM_SUBSCRIPTIONS: usize = 32;
+/// Runs polls, push subscriptions in both directions, and the peer caches
+/// every message type shares.
+type Poller = aranya_runtime::Syncer<SocketAddr, Instant>;
 
 /// Runs a server listening for sync requests from other peers.
 pub fn run_syncer<PS, SP, S>(
@@ -84,6 +81,15 @@ where
     Ok(())
 }
 
+/// What one run of [`Syncer::drive`] did.
+#[derive(Default)]
+struct Driven {
+    /// Commands committed from replies.
+    committed: usize,
+    /// A peer refused our push subscribe.
+    refused: bool,
+}
+
 /// A TCP syncer client
 pub struct Syncer<PS, SP, S>
 where
@@ -91,10 +97,8 @@ where
     SP: StorageProvider,
     S: Sink<<PS as PolicyStore>::Effect>,
 {
-    /// Runs polls and holds the peer caches every message type shares.
     poller: Poller,
     sender: mpsc::Sender<GraphId>,
-    subscriptions: FnvIndexMap<(SocketAddr, GraphId), Subscription, MAXIMUM_SUBSCRIPTIONS>,
     client_state: Arc<Mutex<ClientState<PS, SP>>>,
     sink: Arc<Mutex<S>>,
     return_address: Vec<u8>,
@@ -125,7 +129,6 @@ where
             // `sync` reports a failure to its caller rather than retrying.
             poller: Poller::with_limits(Limits::builder().max_one_shot_retries(0).build()),
             sender,
-            subscriptions: FnvIndexMap::new(),
             client_state,
             sink,
             return_address,
@@ -148,11 +151,112 @@ where
     ) -> Result<usize> {
         self.poller
             .sync_now(&peer_address, graph_id, Instant::now())?;
+        let received = self.drive(client, sink)?.committed;
+        if received > 0 {
+            self.push(graph_id)?;
+        }
+        Ok(received)
+    }
 
+    /// Subscribe the specified graph to a peer at the given address.
+    ///
+    /// This will tell the peer to send new commands to us for
+    /// `remain_open` seconds, up to `max_bytes` bytes. The subscription is
+    /// renewed whenever this syncer sends after half of `remain_open` has
+    /// passed.
+    pub fn subscribe(
+        &mut self,
+        client: &mut ClientState<PS, SP>,
+        graph_id: GraphId,
+        remain_open: u64,
+        max_bytes: u64,
+        peer_addr: SocketAddr,
+    ) -> Result<()> {
+        let cfg = PushConfig {
+            duration: Duration::from_secs(remain_open),
+            max_bytes,
+        };
+        self.poller
+            .push_subscribe(&peer_addr, graph_id, cfg, Instant::now())?;
+        let sink = Arc::clone(&self.sink);
+        let mut sink = sink.lock().expect("poisoned");
+        if self.drive(client, sink.deref_mut())?.refused {
+            bail!("{peer_addr} refused the push subscription");
+        }
+        Ok(())
+    }
+
+    /// Unsubscribe the specified graph to a peer at the given address.
+    pub fn unsubscribe(&mut self, graph_id: GraphId, peer_addr: SocketAddr) -> Result<()> {
+        self.poller
+            .push_unsubscribe(&peer_addr, graph_id, Instant::now())?;
+        let (client, sink) = (Arc::clone(&self.client_state), Arc::clone(&self.sink));
+        let mut client = client.lock().expect("poisoned");
+        let mut sink = sink.lock().expect("poisoned");
+        self.drive(client.deref_mut(), sink.deref_mut())?;
+        Ok(())
+    }
+
+    /// Dispatch handles the sync request based on the sync type of the request
+    /// and write the response to target.
+    pub fn dispatch(
+        &mut self,
+        peer_address: SocketAddr,
+        data: &[u8],
+        target: &mut [u8],
+    ) -> Result<usize> {
+        // A subscriber is due a push at once, a committed push may be due to
+        // our own subscribers, and a push that could not be applied makes a
+        // poll due.
+        let wakes = match SyncIncoming::decode(data)? {
+            SyncIncoming::Subscribe(sub) => Some(sub.graph_id()),
+            SyncIncoming::Push(push) => Some(push.graph_id()),
+            SyncIncoming::Poll(_) | SyncIncoming::Unsubscribe(_) | SyncIncoming::Hello(_) => None,
+        };
+        let inbound = {
+            let mut client = self.client_state.lock().expect("poisoned");
+            let mut sink = self.sink.lock().expect("poisoned");
+            let spill_dir = self.spill_dir.as_path();
+            let mut cx = SyncContext {
+                client: &mut client,
+                sink: sink.deref_mut(),
+                buffers: &mut self.rt_buffers,
+                rng: &Rng,
+                make_spill: || LibcSpill::new(spill_dir),
+            };
+            self.poller
+                .handle_incoming(peer_address, data, Instant::now(), &mut cx, target)
+        };
+        if let Some(graph_id) = wakes {
+            self.push(graph_id)?;
+        }
+        Ok(match inbound? {
+            Inbound::Reply { len } => len,
+            _ => 0,
+        })
+    }
+
+    /// Notes that `graph_id` changed and sends what is due, pushes to
+    /// subscribers among it.
+    fn send_push(&mut self, graph_id: GraphId) -> Result<()> {
+        self.poller.notify_local_change(graph_id, Instant::now());
+        let (client, sink) = (Arc::clone(&self.client_state), Arc::clone(&self.sink));
+        let mut client = client.lock().expect("poisoned");
+        let mut sink = sink.lock().expect("poisoned");
+        self.drive(client.deref_mut(), sink.deref_mut())?;
+        Ok(())
+    }
+
+    /// Sends every message due now, handing each reply back to the poller.
+    /// A message that cannot be sent, or whose reply cannot be applied, is
+    /// reported to the poller and the rest still go out. The first failed
+    /// request or reply is returned once nothing more is due.
+    fn drive(&mut self, client: &mut ClientState<PS, SP>, sink: &mut S) -> Result<Driven> {
         let spill_dir = self.spill_dir.as_path();
         let make_spill = || LibcSpill::new(spill_dir);
         let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-        let mut received = 0usize;
+        let mut driven = Driven::default();
+        let mut first_err = None;
         loop {
             let mut cx = SyncContext {
                 client: &mut *client,
@@ -167,20 +271,23 @@ where
             else {
                 break;
             };
-            let reply = match request(
-                *outbound.peer(),
-                &self.return_address,
-                &buffer[..outbound.len()],
-            ) {
-                Ok(reply) => reply,
-                Err(err) => {
-                    self.poller.fail(outbound.into_token(), Instant::now());
-                    return Err(err);
-                }
-            };
+            let message = &buffer[..outbound.len()];
             if !outbound.expects_reply() {
+                if let Err(err) = send(*outbound.peer(), &self.return_address, message) {
+                    error!(cause = ?err, peer = %outbound.peer(), "send error");
+                    self.poller.fail(outbound.into_token(), Instant::now());
+                }
                 continue;
             }
+            let reply = match request(*outbound.peer(), &self.return_address, message) {
+                Ok(reply) => reply,
+                Err(err) => {
+                    error!(cause = ?err, peer = %outbound.peer(), "request error");
+                    self.poller.fail(outbound.into_token(), Instant::now());
+                    first_err.get_or_insert(err);
+                    continue;
+                }
+            };
             let mut cx = SyncContext {
                 client: &mut *client,
                 sink: &mut *sink,
@@ -188,225 +295,29 @@ where
                 rng: &Rng,
                 make_spill,
             };
-            if let Inbound::Committed { count } =
-                self.poller
-                    .handle_reply(outbound.into_token(), &reply, Instant::now(), &mut cx)?
+            let peer = *outbound.peer();
+            match self
+                .poller
+                .handle_reply(outbound.into_token(), &reply, Instant::now(), &mut cx)
             {
-                received = received.checked_add(count).assume("must not overflow")?;
-            }
-        }
-        if received > 0 {
-            self.push(graph_id)?;
-        }
-        Ok(received)
-    }
-
-    /// Subscribe the specified graph to a peer at the given address.
-    ///
-    /// This will tell the peer to send new commands to us.
-    pub fn subscribe(
-        &mut self,
-        client: &mut ClientState<PS, SP>,
-        mut sync_requester: SyncRequester,
-        remain_open: u64,
-        max_bytes: u64,
-        peer_addr: SocketAddr,
-    ) -> Result<()> {
-        let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-        let heads = self
-            .poller
-            .peer_cache(sync_requester.graph_id(), &peer_addr)?;
-        let len = sync_requester.subscribe(
-            &mut buffer,
-            client.provider(),
-            heads,
-            Rng,
-            remain_open,
-            max_bytes,
-        )?;
-
-        let mut stream = TcpStream::connect(peer_addr)?;
-
-        buffer.truncate(len);
-        stream.write_all(&self.return_address)?;
-        stream.write_all(&buffer)?;
-        stream.shutdown(Shutdown::Write)?;
-
-        buffer.clear();
-        stream.read_to_end(&mut buffer)?;
-        if buffer.is_empty() {
-            return Ok(());
-        }
-        match SubscribeResponse::decode(&buffer)? {
-            SubscribeResponse::Success => Ok(()),
-            SubscribeResponse::TooManySubscriptions => bug!("TooManySubscriptions"),
-        }
-    }
-
-    /// Unsubscribe the specified graph to a peer at the given address.
-    pub fn unsubscribe(
-        &mut self,
-        mut sync_requester: SyncRequester,
-        peer_addr: SocketAddr,
-    ) -> Result<()> {
-        let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-        let len = sync_requester.unsubscribe(&mut buffer)?;
-
-        let mut stream = TcpStream::connect(peer_addr)?;
-
-        buffer.truncate(len);
-        stream.write_all(&self.return_address)?;
-        stream.write_all(&buffer)?;
-        Ok(())
-    }
-
-    /// Dispatch handles the sync request based on the sync type of the request
-    /// and write the response to target.
-    pub fn dispatch(
-        &mut self,
-        peer_address: SocketAddr,
-        data: &[u8],
-        target: &mut [u8],
-    ) -> Result<usize> {
-        let len = match SyncIncoming::decode(data)? {
-            SyncIncoming::Poll(_) => {
-                let mut client = self.client_state.lock().expect("poisoned");
-                // Answering commits nothing, so needs no sink or spill.
-                let mut cx = SyncContext {
-                    client: &mut client,
-                    sink: &mut (),
-                    buffers: &mut self.rt_buffers,
-                    rng: &Rng,
-                    make_spill: (),
-                };
-                match self.poller.handle_incoming(
-                    peer_address,
-                    data,
-                    Instant::now(),
-                    &mut cx,
-                    target,
-                )? {
-                    Inbound::Reply { len } => len,
-                    _ => 0,
-                }
-            }
-            SyncIncoming::Subscribe(sub) => {
-                self.subscriptions.retain(|_, s| !s.expired());
-                match self.subscriptions.insert(
-                    (peer_address, sub.graph_id()),
-                    Subscription {
-                        close_time: SystemTime::now()
-                            .checked_add(sub.remain_open())
-                            .assume("must not overflow")?,
-                        remaining_bytes: sub.max_bytes(),
-                    },
-                ) {
-                    Ok(_) => {
-                        let response_cache =
-                            self.poller.peer_cache(sub.graph_id(), &peer_address)?;
-                        let mut client = self.client_state.lock().expect("poisoned");
-                        client.update_heads(
-                            sub.graph_id(),
-                            sub.heads().iter(),
-                            response_cache,
-                            &mut self.rt_buffers.traversal.primary,
-                            &Rng,
-                        )?;
-                        SubscribeResponse::Success.encode_to(target)?
-                    }
-                    Err(_) => SubscribeResponse::TooManySubscriptions.encode_to(target)?,
-                }
-            }
-            SyncIncoming::Unsubscribe(unsub) => {
-                self.subscriptions
-                    .swap_remove(&(peer_address, unsub.graph_id()));
-                0
-            }
-            SyncIncoming::Push(push) => {
-                let graph_id = push.graph_id();
-                let mut sync_requester = SyncRequester::new_session_id(graph_id, push.session_id());
-                if let Some(reply) = sync_requester.receive_push(push)?
-                    && !reply.commands().is_empty()
-                {
-                    {
-                        let response_cache = self.poller.peer_cache(graph_id, &peer_address)?;
-                        let mut client = self.client_state.lock().expect("poisoned");
-                        let mut trx = client.transaction(graph_id);
-                        let mut sink_guard = self.sink.lock().expect("poisoned");
-                        let sink = sink_guard.deref_mut();
-                        let spill_dir = self.spill_dir.as_path();
-                        let make_spill = || LibcSpill::new(spill_dir);
-                        let added = client.add_commands(
-                            &mut trx,
-                            sink,
-                            reply.commands(),
-                            &mut self.rt_buffers,
-                            make_spill,
-                        );
-                        if let Err(ClientError::NoSuchParent(_)) = added {
-                            response_cache.saw_missing_parent();
-                        }
-                        added?;
-                        client.commit(trx, sink, &mut self.rt_buffers, make_spill)?;
-                        client.update_heads(
-                            graph_id,
-                            reply.addresses(),
-                            response_cache,
-                            &mut self.rt_buffers.traversal.primary,
-                            &Rng,
-                        )?;
-                    }
-                    self.push(graph_id)?;
-                }
-                0
-            }
-            SyncIncoming::Hello(_) => {
-                // Hello messages are fire-and-forget, no response needed
-                0
-            }
-        };
-        Ok(len)
-    }
-
-    /// Pushes commands to all subscribed peers.
-    fn send_push(&mut self, graph_id: GraphId) -> Result<()> {
-        // Remove all expired subscriptions
-        self.subscriptions.retain(|_, s| !s.expired());
-        for (&(addr, sub_graph_id), subscription) in &mut self.subscriptions {
-            if graph_id != sub_graph_id {
-                continue;
-            }
-            let response_cache = self.poller.peer_cache(graph_id, &addr)?;
-            let mut dst = [0u8; 16];
-            Rng.fill_bytes(&mut dst);
-            let session_id = u128::from_le_bytes(dst);
-            let mut response_syncer = SyncResponder::new();
-            response_syncer.start_session(session_id, graph_id, 0, [])?;
-            assert!(response_syncer.ready());
-            let mut target = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-            let len = response_syncer.push(
-                &mut target,
-                self.client_state.lock().expect("poisoned").provider(),
-                response_cache,
-                &mut self.rt_buffers.traversal,
-            )?;
-            if len > 0 {
-                if len as u64 > subscription.remaining_bytes {
-                    subscription.remaining_bytes = 0;
-                } else {
-                    target.truncate(len);
-
-                    let mut stream = TcpStream::connect(addr)?;
-                    stream.write_all(&self.return_address)?;
-                    stream.write_all(&target)?;
-                    subscription.remaining_bytes = subscription
-                        .remaining_bytes
-                        .checked_sub(len as u64)
+                Ok(Inbound::Committed { count }) => {
+                    driven.committed = driven
+                        .committed
+                        .checked_add(count)
                         .assume("must not overflow")?;
                 }
+                Ok(Inbound::Refused) => driven.refused = true,
+                Ok(_) => {}
+                Err(err) => {
+                    error!(cause = ?err, %peer, "reply error");
+                    first_err.get_or_insert(err.into());
+                }
             }
         }
-        Ok(())
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(driven),
+        }
     }
 
     /// pushes commands to all subscribed peers.
@@ -418,31 +329,27 @@ where
     }
 }
 
+/// Sends `message` to `peer` without waiting for a reply.
+fn send(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<()> {
+    let mut stream = TcpStream::connect(peer)?;
+    stream.write_all(return_address)?;
+    stream.write_all(message)?;
+    Ok(())
+}
+
+/// How long [`request`] waits for a reply. The push thread makes requests
+/// while holding the syncer's lock, so two peers waiting on each other
+/// give up rather than deadlock.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Sends `message` to `peer` and returns its reply.
 fn request(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<Vec<u8>> {
     let mut stream = TcpStream::connect(peer)?;
+    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
     stream.write_all(return_address)?;
     stream.write_all(message)?;
     stream.shutdown(Shutdown::Write)?;
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply)?;
     Ok(reply)
-}
-
-#[derive(Debug)]
-struct Subscription {
-    // The time to close the request. The subscription should be closed when the
-    // time is greater than the close time.
-    // Calculated by adding remain open seconds to the time when the
-    // request was made.
-    close_time: SystemTime,
-    // The number of remaining bytes to send. Every time a Push request is
-    // sent this will be updated with the number of bytes sent.
-    remaining_bytes: u64,
-}
-
-impl Subscription {
-    fn expired(&self) -> bool {
-        self.remaining_bytes == 0 || self.close_time < SystemTime::now()
-    }
 }
