@@ -1,4 +1,4 @@
 error: the name `wrapped` is defined multiple times
   |
 3 | struct Foo { +FFIKey, wrapped: bytes }
-  |                       ^^^^^^^ already defined as field `wrapped` of struct `Foo`
+  |                       ^^^^^^^ already defined as field `wrapped` of struct `FFIKey`

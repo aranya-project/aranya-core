@@ -139,7 +139,8 @@ pub mod sync {
     //!
     //! [`Syncer`] is the sans-I/O state machine layered above those
     //! primitives. It decides when to poll which peer, commits what the
-    //! replies carry, and answers peers' polls. The caller supplies a
+    //! replies carry, answers peers' polls, and runs the hello protocol in
+    //! both directions. The caller supplies a
     //! transport, storage (via [`SyncContext`]) and the current time (any
     //! [`SyncInstant`]): feed inbound bytes to `handle_incoming`, drain
     //! [`Outbound`] messages from `next_outbound`, hand replies back through
@@ -149,11 +150,11 @@ pub mod sync {
 
     #[doc(inline)]
     pub use aranya_runtime::sync::{
-        COMMAND_RESPONSE_MAX, FixedSlots, HeapSlots, HelloNotification, HelloSubscribe,
-        HelloUnsubscribe, IgnoreReason, Inbound, Limits, LimitsBuilder, MAX_SYNC_MESSAGE_SIZE,
-        OutOfSlots, Outbound, PeerCache, PeerConfig, PollIncoming, PushIncoming, SubscribeIncoming,
-        SubscribeResponse, SyncCommand, SyncContext, SyncError, SyncHeads, SyncHello, SyncIncoming,
-        SyncInstant, SyncRequester, SyncResponder, SyncSlot, SyncSlots, Syncer, SyncerError, Ticks,
-        Token, UnsubscribeIncoming,
+        COMMAND_RESPONSE_MAX, FixedSlots, HeapSlots, HelloConfig, HelloNotification,
+        HelloSubscribe, HelloUnsubscribe, IgnoreReason, Inbound, Limits, LimitsBuilder,
+        MAX_SYNC_MESSAGE_SIZE, OutOfSlots, Outbound, OutboundKind, PeerCache, PeerConfig,
+        PollIncoming, PushIncoming, SubscribeIncoming, SubscribeResponse, SyncCommand, SyncContext,
+        SyncError, SyncHeads, SyncHello, SyncIncoming, SyncInstant, SyncRequester, SyncResponder,
+        SyncSlot, SyncSlots, Syncer, SyncerError, Ticks, Token, UnsubscribeIncoming,
     };
 }

@@ -1,4 +1,4 @@
-//! Poll configuration and the syncer's limits.
+//! Poll and hello configuration, and the syncer's limits.
 
 use core::time::Duration;
 
@@ -10,6 +10,10 @@ pub struct PeerConfig {
     pub interval: Option<Duration>,
     /// Poll once as soon as registered.
     pub sync_now: bool,
+    /// Poll when this peer sends a hello announcing a head we lack. Pair
+    /// with [`Syncer::hello_subscribe`](super::Syncer::hello_subscribe) so
+    /// the peer sends them.
+    pub sync_on_hello: bool,
 }
 
 impl PeerConfig {
@@ -19,6 +23,7 @@ impl PeerConfig {
         Self {
             interval: Some(interval),
             sync_now: true,
+            sync_on_hello: false,
         }
     }
 
@@ -28,8 +33,20 @@ impl PeerConfig {
         Self {
             interval: None,
             sync_now: true,
+            sync_on_hello: false,
         }
     }
+}
+
+/// Parameters of a hello subscription we request from a peer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct HelloConfig {
+    /// Minimum gap between hellos sent because the peer's graph changed.
+    pub graph_change_delay: Duration,
+    /// Lease length; renewed at half-life.
+    pub duration: Duration,
+    /// Cadence of keepalive hellos, sent whether or not the graph changed.
+    pub schedule_delay: Duration,
 }
 
 pub(crate) const DEFAULT_MIN_DELAY: Duration = Duration::from_secs(1);
@@ -37,8 +54,15 @@ pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 pub(crate) const DEFAULT_MAX_ONE_SHOT_RETRIES: u8 = 3;
 pub(crate) const DEFAULT_MAX_INFLIGHT_POLLS: usize = 8;
+pub(crate) const DEFAULT_MAX_HELLO_SUBS: usize = 64;
+pub(crate) const DEFAULT_MAX_SUB_DURATION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Caps and clamps on syncer state.
+///
+/// Every duration a remote peer supplies is clamped before it can drive a
+/// timer, so remote input cannot stall or flood the machine. Durations are
+/// clamped rather than rejected because the hello protocol has no negative
+/// reply. The subscriber caps bound how many slots remote peers can occupy.
 ///
 /// Build with [`Limits::builder`]; [`Default`] is the all-defaults value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -49,6 +73,8 @@ pub struct Limits {
     pub(crate) max_backoff: Duration,
     pub(crate) max_one_shot_retries: u8,
     pub(crate) max_inflight_polls: usize,
+    pub(crate) max_hello_subs: usize,
+    pub(crate) max_sub_duration: Duration,
 }
 
 impl Limits {
@@ -70,9 +96,22 @@ impl Limits {
         self
     }
 
-    /// Floors a recurring delay at `min_delay`.
+    /// Floors a recurring or debounce delay at `min_delay`.
     pub(crate) fn clamp_delay(&self, d: Duration) -> Duration {
         d.max(self.min_delay)
+    }
+
+    /// Caps a subscription lifetime at `max_sub_duration`.
+    pub(crate) fn clamp_lifetime(&self, d: Duration) -> Duration {
+        d.min(self.max_sub_duration)
+    }
+
+    /// When to renew a subscription of `lifetime`: at half-life, floored at
+    /// `min_delay`.
+    pub(crate) fn renew_period(&self, lifetime: Duration) -> Duration {
+        // Dividing by a nonzero constant cannot fail.
+        let half = lifetime.checked_div(2).unwrap_or(lifetime);
+        half.max(self.min_delay)
     }
 
     /// Delay before the next poll attempt after `failures` consecutive
@@ -103,6 +142,8 @@ impl Default for Limits {
             max_backoff: DEFAULT_MAX_BACKOFF,
             max_one_shot_retries: DEFAULT_MAX_ONE_SHOT_RETRIES,
             max_inflight_polls: DEFAULT_MAX_INFLIGHT_POLLS,
+            max_hello_subs: DEFAULT_MAX_HELLO_SUBS,
+            max_sub_duration: DEFAULT_MAX_SUB_DURATION,
         }
     }
 }
@@ -115,7 +156,8 @@ pub struct LimitsBuilder {
 }
 
 impl LimitsBuilder {
-    /// Floor for every recurring delay; itself floored at 1 ns. Default 1 s.
+    /// Floor for every recurring or debounce delay, local or remote; itself
+    /// floored at 1 ns. Default 1 s.
     #[must_use]
     pub fn min_delay(mut self, d: Duration) -> Self {
         self.limits.min_delay = d;
@@ -158,6 +200,22 @@ impl LimitsBuilder {
     #[must_use]
     pub fn max_inflight_polls(mut self, n: usize) -> Self {
         self.limits.max_inflight_polls = n;
+        self
+    }
+
+    /// Max peers subscribed to our hellos at once, across all graphs.
+    /// Further subscribes are ignored. Default 64.
+    #[must_use]
+    pub fn max_hello_subs(mut self, n: usize) -> Self {
+        self.limits.max_hello_subs = n;
+        self
+    }
+
+    /// Ceiling on every subscription lifetime, inbound or outbound. Default
+    /// 365 days.
+    #[must_use]
+    pub fn max_sub_duration(mut self, d: Duration) -> Self {
+        self.limits.max_sub_duration = d;
         self
     }
 
