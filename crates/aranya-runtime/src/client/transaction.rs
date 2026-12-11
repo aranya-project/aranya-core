@@ -354,6 +354,16 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             .locate(storage, right, &mut buffers.traversal.primary)?
             .ok_or(ClientError::NoSuchParent(right.id))?;
 
+        // The parents of a merge must be concurrent. If one were an ancestor of the
+        // other (or they were the same command), the braid would replay the ancestor's
+        // commands on top of facts that already include them.
+        if left_loc == right_loc
+            || storage.is_ancestor(left_loc, right_loc, &mut buffers.traversal.primary)?
+            || storage.is_ancestor(right_loc, left_loc, &mut buffers.traversal.primary)?
+        {
+            return Err(ClientError::InvalidMerge);
+        }
+
         let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
 
         policy.validate_merge(command)?;
@@ -1368,7 +1378,8 @@ mod test {
         let mut gb = graph! {
             ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
             "a";
-            "a" < "b" "c";
+            "a" < "b";
+            "a" < "c";
             "b" "c" < "ma";
             "ma" < finalize "fff1";
             commit;
@@ -2147,6 +2158,85 @@ mod test {
         );
 
         Ok(())
+    }
+
+    /// A merge whose parents are an ancestor/descendant pair (or the same
+    /// command) must be rejected. Otherwise the braid replays the ancestor on
+    /// top of facts that already include it.
+    #[test]
+    fn test_merge_rejects_ancestor_pair() {
+        for (l, r) in [
+            ("a", "e"),
+            ("e", "a"),
+            ("b", "d"),
+            ("b", "e"),
+            ("c", "e"),
+            ("d", "e"),
+            ("e", "d"),
+            ("e", "e"),
+        ] {
+            let mut gb = graph! {
+                ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+                "a";
+                "a" < "b" "c" "d" "e";
+                commit;
+            };
+            let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
+            assert!(
+                matches!(res, Err(ClientError::InvalidMerge)),
+                "merge({l},{r}) -> {res:?}"
+            );
+            gb.commit().unwrap();
+
+            let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+            let seq = lookup(g, "seq").unwrap();
+            assert_eq!(&*seq, b"a:b:c:d:e", "merge({l},{r})");
+            assert_eq!(head_count(g), 1, "merge({l},{r})");
+        }
+    }
+
+    /// Same as [`test_merge_rejects_ancestor_pair`], across a finalize
+    /// command. Previously `merge(c, x)` replayed `c` after the finalize, and
+    /// `merge(a, x)` tripped a debug assertion in the braid.
+    #[test]
+    fn test_merge_rejects_ancestor_pair_across_finalize() {
+        for (l, r) in [("a", "fff1"), ("b", "fff1"), ("a", "x"), ("c", "x")] {
+            let mut gb = graph! {
+                ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+                "a";
+                "a" < "b" "c";
+                "c" < finalize "fff1";
+                "fff1" < "x";
+                commit;
+            };
+            let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
+            assert!(
+                matches!(res, Err(ClientError::InvalidMerge)),
+                "merge({l},{r}) -> {res:?}"
+            );
+            gb.commit().unwrap();
+
+            let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+            let seq = lookup(g, "seq").unwrap();
+            assert_eq!(&*seq, b"a:b:c:fff1:x", "merge({l},{r})");
+        }
+    }
+
+    /// Concurrent parents are still accepted.
+    #[test]
+    fn test_merge_accepts_concurrent_pair() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "c";
+            commit;
+        };
+        gb.merge((mkid("b"), mkid("c")), &[mkid("m")]).unwrap();
+        gb.commit().unwrap();
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 1);
     }
 
     #[cfg(feature = "graphviz")]
