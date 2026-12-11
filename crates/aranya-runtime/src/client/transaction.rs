@@ -58,7 +58,11 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
     /// Find a given id if reachable within this transaction.
     ///
-    /// Does not search `self.perspective`, which should be written out beforehand.
+    /// Searches the committed heads and the transaction's written heads, including those beneath
+    /// the current perspective. Does not search the current perspective, which should be written
+    /// out beforehand or searched with [`Perspective::includes`].
+    ///
+    /// [`Perspective::includes`]: crate::Perspective::includes
     fn locate(
         &self,
         storage: &mut SP::Storage,
