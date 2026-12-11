@@ -34,6 +34,10 @@ pub struct Transaction<SP: StorageProvider, PS> {
     perspective: Option<SP::Perspective>,
     /// Head of the current perspective
     phead: Option<CmdId>,
+    /// Where the current perspective attaches to the graph: its parent, or a
+    /// merge's two parents. These are removed from `heads` while the
+    /// perspective is open, so `locate` searches from them as well.
+    pbase: Prior<Location>,
     /// Written but not committed heads
     heads: BTreeMap<CmdId, Location>,
     /// Tag for associated policy store
@@ -47,6 +51,7 @@ impl<SP: StorageProvider, PS> Transaction<SP, PS> {
             original_heads_offset: None,
             perspective: None,
             phead: None,
+            pbase: Prior::None,
             heads: BTreeMap::new(),
             policy_store: PhantomData,
         }
@@ -61,7 +66,11 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
     /// Find a given id if reachable within this transaction.
     ///
-    /// Does not search `self.perspective`, which should be written out beforehand.
+    /// Searches the committed heads, the transaction's written heads, and the
+    /// commands beneath the current perspective. Does not search the
+    /// perspective's own commands; use [`Perspective::includes`] for those.
+    ///
+    /// [`Perspective::includes`]: crate::Perspective::includes
     fn locate(
         &self,
         storage: &mut SP::Storage,
@@ -72,13 +81,27 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         if let Some(found) = storage.get_location(address, buffer)? {
             return Ok(Some(found));
         }
-        // Search from our temporary heads.
-        for &head in self.heads.values() {
+        // Search from our temporary heads, and from the base of the current
+        // perspective, which is no longer in `self.heads`.
+        for &head in self.heads.values().chain(self.pbase.as_ref()) {
             if let Some(found) = storage.get_location_from(head, address, buffer)? {
                 return Ok(Some(found));
             }
         }
         Ok(None)
+    }
+
+    /// Write out the current perspective, if any, and record its head in
+    /// `self.heads`.
+    fn write_perspective(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
+        if let Some(p) = Option::take(&mut self.perspective) {
+            self.phead = None;
+            self.pbase = Prior::None;
+            let segment = storage.write(p)?;
+            self.heads
+                .insert(segment.head_id(), segment.head_location()?);
+        }
+        Ok(())
     }
 
     /// Write any in-flight perspective into a segment so all accumulated commands
@@ -88,13 +111,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     /// [`Self::session_heads`] reflect every accumulated command before
     /// committing (e.g. to advertise the frontier while syncing).
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
-        if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
-            let segment = storage.write(p)?;
-            self.heads
-                .insert(segment.head_id(), segment.head_location()?);
-        }
-        Ok(())
+        self.write_perspective(storage)
     }
 
     /// The frontier to advertise to a sync peer: the durable cache plus this
@@ -334,10 +351,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         MS: Fn() -> Result<F, StorageError>,
     {
         // Must always start a new perspective for merges.
-        if let Some(p) = Option::take(&mut self.perspective) {
-            let seg = storage.write(p)?;
-            self.heads.insert(seg.head_id(), seg.head_location()?);
-        }
+        self.write_perspective(storage)?;
 
         let left_loc = self
             .locate(storage, left, &mut buffers.traversal.primary)?
@@ -377,6 +391,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         self.perspective = Some(perspective);
         self.phead = Some(command.id());
+        self.pbase = Prior::Merge(left_loc, right_loc);
 
         Ok(true)
     }
@@ -400,11 +415,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         }
 
         // Write out the current perspective.
-        if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
-            let seg = storage.write(p)?;
-            self.heads.insert(seg.head_id(), seg.head_location()?);
-        }
+        self.write_perspective(storage)?;
 
         let loc = self
             .locate(storage, parent, buffer)?
@@ -416,6 +427,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             .insert(storage.get_linear_perspective(loc)?);
 
         self.phead = Some(parent.id);
+        self.pbase = Prior::Single(loc);
         self.heads.remove(&parent.id);
 
         Ok(p)
@@ -1213,6 +1225,50 @@ mod test {
         let seq = lookup(g, "seq").unwrap();
         let seq = std::str::from_utf8(&seq).unwrap();
         assert_eq!(seq, "a:b:c:d:e");
+    }
+
+    /// A command repeated in one batch, while a perspective is open on top of
+    /// its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" < "c";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 2);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
+    /// A command repeated in one batch, while a merge perspective is open on
+    /// top of its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_merge_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" "x" < "m";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 1);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
     }
 
     #[test]
