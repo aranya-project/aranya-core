@@ -335,44 +335,33 @@ impl<'a> CompileState<'a> {
         items: impl IntoIterator<Item = StructItem>,
     ) -> Result<(), CompileError> {
         // Track explicitly-defined fields and those from struct insertions.
-        // Paired with the struct that defines them, for error messages.
-        let mut field_definitions: Vec<(Ident, FieldDefinition)> = Vec::new();
+        // Each is paired with a reference used in duplicate-field errors.
+        let mut field_definitions: Vec<(Reference, FieldDefinition)> = Vec::new();
         for item in items {
-            match item {
-                StructItem::Field(field) => {
-                    if let Some((source, existing_field)) = field_definitions
-                        .iter()
-                        .find(|(_, f)| f.name.inner == field.name.inner)
-                    {
-                        return Err(self.err(AlreadyDefined::new(
-                            Reference::StructField(name, field.name.clone()),
-                            Reference::StructField(source.clone(), existing_field.name.clone()),
-                        )));
-                    }
-
-                    field_definitions.push((name.clone(), field));
-                }
+            // Get all fields, including those from referenced structs
+            let (fields, source) = match item {
+                StructItem::Field(field) => (vec![field], None),
                 StructItem::StructRef(field_type_ident) => {
-                    let other = self.get_struct_def(&field_type_ident)?;
-                    for field in other {
-                        if let Some((source, existing_def)) = field_definitions
-                            .iter()
-                            .find(|(_, f)| f.name.inner == field.name.inner)
-                        {
-                            return Err(self.err(AlreadyDefined::new(
-                                Reference::StructField(
-                                    field_type_ident.clone(),
-                                    field.name.clone(),
-                                ),
-                                Reference::StructField(source.clone(), existing_def.name.clone()),
-                            )));
-                        }
-                        // TODO(Steve): We'll likely need a better way to handle complex StructRef nesting.
-                        // e.g. Imagine `struct Foo {+Bar, +Bun}` erroring out because `Bun` also has `+Bar`.
-                        // Having a the same span for the duplicate field appear in the error could be confusing.
-                        field_definitions.push((field_type_ident.clone(), field.clone()));
-                    }
+                    let fields = self.get_struct_def(&field_type_ident)?.to_vec();
+                    (fields, Some(field_type_ident))
                 }
+            };
+            // Check for duplicates
+            for field in fields {
+                let reference = match &source {
+                    None => Reference::StructField(name.clone(), field.name.clone()),
+                    Some(strukt) => Reference::StructField(
+                        strukt.clone(),
+                        field.name.inner.clone().at(strukt.span),
+                    ),
+                };
+                if let Some((prev, _)) = field_definitions
+                    .iter()
+                    .find(|(_, f)| f.name.inner == field.name.inner)
+                {
+                    return Err(self.err(AlreadyDefined::new(reference, prev.clone())));
+                }
+                field_definitions.push((reference, field));
             }
         }
         let field_definitions: Vec<_> = field_definitions.into_iter().map(|(_, f)| f).collect();

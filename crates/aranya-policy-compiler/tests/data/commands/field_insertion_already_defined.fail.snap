@@ -1,7 +1,6 @@
 error: the name `a` is defined multiple times
   |
-2 | struct Bar { a: int }
-  |              - defined as field `a` of struct `Bar` previously
-...
+5 |         +Bar,
+  |          --- defined as field `a` of struct `Bar` previously
 6 |         a: bool // Duplicate field `a`
   |         ^ re-defined as field `a` of struct `Foo` here
