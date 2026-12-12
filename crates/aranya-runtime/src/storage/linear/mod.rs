@@ -836,6 +836,10 @@ impl<R: Read> Segment for LinearSegment<R> {
         self.repr.prior
     }
 
+    fn prior_addresses(&self) -> Prior<Address> {
+        self.repr.parents
+    }
+
     fn get_command(&self, location: Location) -> Option<Self::Command<'_>> {
         if self.repr.offset != location.segment {
             return None;

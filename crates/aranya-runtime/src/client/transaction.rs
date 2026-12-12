@@ -9,10 +9,10 @@ use tracing::{error, instrument, warn};
 
 use super::braiding;
 use crate::{
-    Address, BraidBuffer, ClientError, CmdId, Command, CommandExt as _, GraphId, Location,
-    MAX_COMMAND_LENGTH, MergeIds, Perspective as _, Policy, PolicyError, PolicyId, PolicyStore,
-    Prior, Priority, Revertable as _, RuntimeBuffers, Segment as _, Sink, Storage, StorageError,
-    StorageProvider, TraversalBuffer,
+    Address, BraidBuffer, ClientError, CmdId, Command, CommandExt as _, GraphId, InvalidMerge,
+    Location, MAX_COMMAND_LENGTH, MergeIds, Perspective as _, Policy, PolicyError, PolicyId,
+    PolicyStore, Prior, Priority, Revertable as _, RuntimeBuffers, Segment as _, Sink, Storage,
+    StorageError, StorageProvider, TraversalBuffer,
     policy::{CommandPlacement, NullSink},
     storage::{HeadSet, HeadSetOffset, LocatedAddress, Spill},
     sync::{PeerCache, SessionHeads},
@@ -32,8 +32,6 @@ pub struct Transaction<SP: StorageProvider, PS> {
     original_heads_offset: Option<HeadSetOffset>,
     /// Current working perspective
     perspective: Option<SP::Perspective>,
-    /// Head of the current perspective
-    phead: Option<CmdId>,
     /// Written but not committed heads
     heads: BTreeMap<CmdId, Location>,
     /// Tag for associated policy store
@@ -46,7 +44,6 @@ impl<SP: StorageProvider, PS> Transaction<SP, PS> {
             graph_id,
             original_heads_offset: None,
             perspective: None,
-            phead: None,
             heads: BTreeMap::new(),
             policy_store: PhantomData,
         }
@@ -61,7 +58,11 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
     /// Find a given id if reachable within this transaction.
     ///
-    /// Does not search `self.perspective`, which should be written out beforehand.
+    /// Searches the committed heads and the transaction's written heads, including those beneath
+    /// the current perspective. Does not search the current perspective, which should be written
+    /// out beforehand or searched with [`Perspective::includes`].
+    ///
+    /// [`Perspective::includes`]: crate::Perspective::includes
     fn locate(
         &self,
         storage: &mut SP::Storage,
@@ -89,8 +90,10 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     /// committing (e.g. to advertise the frontier while syncing).
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
             let segment = storage.write(p)?;
+            for p in segment.prior_addresses() {
+                self.heads.remove(&p.id);
+            }
             self.heads
                 .insert(segment.head_id(), segment.head_location()?);
         }
@@ -313,8 +316,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         perspective.add_command(command, priority)?;
         sink.commit();
 
-        self.phead = Some(command.id());
-
         Ok(())
     }
 
@@ -333,11 +334,10 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         F: Spill,
         MS: Fn() -> Result<F, StorageError>,
     {
+        validate_merge::<PS::Policy>(command)?;
+
         // Must always start a new perspective for merges.
-        if let Some(p) = Option::take(&mut self.perspective) {
-            let seg = storage.write(p)?;
-            self.heads.insert(seg.head_id(), seg.head_location()?);
-        }
+        self.flush(storage)?;
 
         let left_loc = self
             .locate(storage, left, &mut buffers.traversal.primary)?
@@ -346,9 +346,17 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             .locate(storage, right, &mut buffers.traversal.primary)?
             .ok_or(ClientError::NoSuchParent(right.id))?;
 
-        let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
+        // The parents of a merge must be concurrent. If one were an ancestor of the
+        // other (or they were the same command), the braid would replay the ancestor's
+        // commands on top of facts that already include them.
+        if left_loc == right_loc
+            || storage.is_ancestor(left_loc, right_loc, &mut buffers.traversal.primary)?
+            || storage.is_ancestor(right_loc, left_loc, &mut buffers.traversal.primary)?
+        {
+            return Err(InvalidMerge::SequentialParents.into());
+        }
 
-        policy.validate_merge(command)?;
+        let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
 
         // Braid commands from left and right into an ordered sequence.
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
@@ -371,12 +379,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         // A merge's priority is fully determined by its structure.
         perspective.add_command(command, Priority::Merge)?;
 
-        // These are no longer heads of the transaction, since they are both covered by the merge
-        self.heads.remove(&left.id);
-        self.heads.remove(&right.id);
-
         self.perspective = Some(perspective);
-        self.phead = Some(command.id());
 
         Ok(true)
     }
@@ -391,7 +394,14 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         storage: &mut <SP as StorageProvider>::Storage,
         buffer: &mut TraversalBuffer,
     ) -> Result<&mut <SP as StorageProvider>::Perspective, ClientError> {
-        if self.phead == Some(parent.id) {
+        let phead = match &self.perspective {
+            Some(p) => match p.head_address()? {
+                Prior::None | Prior::Merge(_, _) => bug!("expected single head"),
+                Prior::Single(addr) => Some(addr.id),
+            },
+            None => None,
+        };
+        if phead == Some(parent.id) {
             // Command will append to current perspective.
             return Ok(self
                 .perspective
@@ -400,11 +410,7 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         }
 
         // Write out the current perspective.
-        if let Some(p) = Option::take(&mut self.perspective) {
-            self.phead = None;
-            let seg = storage.write(p)?;
-            self.heads.insert(seg.head_id(), seg.head_location()?);
-        }
+        self.flush(storage)?;
 
         let loc = self
             .locate(storage, parent, buffer)?
@@ -414,9 +420,6 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         let p = self
             .perspective
             .insert(storage.get_linear_perspective(loc)?);
-
-        self.phead = Some(parent.id);
-        self.heads.remove(&parent.id);
 
         Ok(p)
     }
@@ -478,6 +481,30 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         Ok(storage)
     }
+}
+
+/// Validate that a merge command has ordered parents and the correct ID.
+fn validate_merge<P: Policy>(command: &impl Command) -> Result<(), ClientError> {
+    #[cfg(feature = "testing")]
+    if P::BYPASS_MERGE_VALIDATION_FOR_TESTING {
+        return Ok(());
+    }
+
+    // Assume we are called with a merge command.
+    let Prior::Merge(left, right) = command.parent() else {
+        bug!("validating a merge command")
+    };
+
+    // Ensure parents are ordered.
+    let merge_ids = MergeIds::from_ordered(left, right)?;
+
+    // Ensure ID is correct.
+    let expected_merge_id = P::merge(&mut [0u8; MAX_COMMAND_LENGTH], merge_ids)?.id();
+    if command.id() != expected_merge_id {
+        return Err(InvalidMerge::BadId.into());
+    }
+
+    Ok(())
 }
 
 /// Braid `heads` together and fold every braided command into a fact index
@@ -626,7 +653,7 @@ where
         if left.id > right.id {
             mem::swap(&mut left, &mut right);
         }
-        let command = policy.merge(&mut buf, merge_ids)?;
+        let command = PS::Policy::merge(&mut buf, merge_ids)?;
 
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
             storage,
@@ -666,51 +693,23 @@ where
 /// deterministic, so a peer holding the same head set computes the same
 /// address, and a peer that already collapsed these heads (by writing a
 /// command on top) has this exact command committed in its graph.
-pub(crate) fn synthetic_head<S, PS>(
-    storage: &S,
-    policy_store: &mut PS,
-    heads: &HeadSet,
-) -> Result<Address, ClientError>
+pub(crate) fn synthetic_head<P>(heads: &HeadSet) -> Result<Address, ClientError>
 where
-    S: Storage,
-    PS: PolicyStore,
+    P: Policy,
 {
     if heads.len() == 1 {
         let only = heads.iter().next().assume("head set has one head")?;
         return Ok(only.address());
     }
 
-    // Each entry carries the policy chosen so far: virtual merges have no
-    // segment to read a policy id from, and a merge's policy is the
-    // max-serial policy of its inputs — the same choice `choose_policy`
-    // makes from segments in `collapse_heads`.
-    struct Entry<P> {
-        addr: Address,
-        policy: P,
-    }
+    let entries = heads.iter().map(LocatedAddress::address);
 
-    let entries = heads
-        .iter()
-        .map(|head| {
-            let (policy, _) = get_policy(storage, policy_store, head.location())?;
-            Ok(Entry {
-                addr: head.address(),
-                policy,
-            })
-        })
-        .collect::<Result<Vec<_>, ClientError>>()?;
-
-    let folded = fold_merge_pairs(entries, |left, right| {
-        let policy = core::cmp::max_by_key(left.policy, right.policy, Policy::serial);
-        let merge_ids = MergeIds::new(left.addr, right.addr).assume("merging different ids")?;
+    fold_merge_pairs(entries, |left, right| {
+        let merge_ids = MergeIds::new(left, right).assume("merging different ids")?;
         let mut buf = [0u8; MAX_COMMAND_LENGTH];
-        let command = policy.merge(&mut buf, merge_ids)?;
-        Ok(Entry {
-            addr: command.address()?,
-            policy,
-        })
-    })?;
-    Ok(folded.addr)
+        let command = P::merge(&mut buf, merge_ids)?;
+        Ok(command.address()?)
+    })
 }
 
 /// Select the policy from two locations with the greatest serial value.
@@ -720,11 +719,12 @@ fn choose_policy<PS: PolicyStore>(
     left: Location,
     right: Location,
 ) -> Result<(PS::Policy, PolicyId), ClientError> {
-    Ok(core::cmp::max_by_key(
-        get_policy(storage, policy_store, left)?,
-        get_policy(storage, policy_store, right)?,
-        |(p, _)| p.serial(),
-    ))
+    let left = get_policy(storage, policy_store, left)?;
+    let right = get_policy(storage, policy_store, right)?;
+    if left.1 != right.1 {
+        bug!("merging different policies, should be unreachable?");
+    }
+    Ok(left)
 }
 
 fn get_policy<PS: PolicyStore>(
@@ -795,10 +795,6 @@ mod test {
         type Effect = Never;
         type Command<'a> = SeqCommand;
 
-        fn serial(&self) -> u32 {
-            0
-        }
-
         fn call_rule(
             &self,
             command: &impl Command,
@@ -854,7 +850,6 @@ mod test {
         }
 
         fn merge<'a>(
-            &self,
             _target: &'a mut [u8],
             ids: MergeIds,
         ) -> Result<Self::Command<'a>, PolicyError> {
@@ -865,10 +860,8 @@ mod test {
             Ok(SeqCommand::new(id, Prior::Merge(left, right)))
         }
 
-        fn validate_merge(&self, _command: &impl Command) -> Result<(), PolicyError> {
-            // No validation to allow `"a" "b" < "m"` in `graph!` dsl.
-            Ok(())
-        }
+        // No validation to allow `"a" "b" < "m"` in `graph!` dsl.
+        const BYPASS_MERGE_VALIDATION_FOR_TESTING: bool = true;
     }
 
     impl SeqCommand {
@@ -1029,7 +1022,6 @@ mod test {
 
         pub fn flush(&mut self) {
             if let Some(p) = Option::take(&mut self.trx.perspective) {
-                self.trx.phead = None;
                 let seg = self
                     .client
                     .provider
@@ -1215,6 +1207,50 @@ mod test {
         assert_eq!(seq, "a:b:c:d:e");
     }
 
+    /// A command repeated in one batch, while a perspective is open on top of
+    /// its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" < "c";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 2);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
+    /// A command repeated in one batch, while a merge perspective is open on
+    /// top of its uncommitted segment, must be recognized as a duplicate.
+    #[test]
+    fn test_duplicate_beneath_open_merge_perspective() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "x";
+            "b" "x" < "m";
+            "a" < "b";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 1);
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
     #[test]
     fn test_mid_braid_1() {
         let mut gb = graph! {
@@ -1318,7 +1354,8 @@ mod test {
         let mut gb = graph! {
             ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
             "a";
-            "a" < "b" "c";
+            "a" < "b";
+            "a" < "c";
             "b" "c" < "ma";
             "ma" < finalize "fff1";
             commit;
@@ -2097,6 +2134,85 @@ mod test {
         );
 
         Ok(())
+    }
+
+    /// A merge whose parents are an ancestor/descendant pair (or the same
+    /// command) must be rejected. Otherwise the braid replays the ancestor on
+    /// top of facts that already include it.
+    #[test]
+    fn test_merge_rejects_ancestor_pair() {
+        for (l, r) in [
+            ("a", "e"),
+            ("e", "a"),
+            ("b", "d"),
+            ("b", "e"),
+            ("c", "e"),
+            ("d", "e"),
+            ("e", "d"),
+            ("e", "e"),
+        ] {
+            let mut gb = graph! {
+                ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+                "a";
+                "a" < "b" "c" "d" "e";
+                commit;
+            };
+            let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
+            assert!(
+                matches!(res, Err(ClientError::InvalidMerge(_))),
+                "merge({l},{r}) -> {res:?}"
+            );
+            gb.commit().unwrap();
+
+            let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+            let seq = lookup(g, "seq").unwrap();
+            assert_eq!(&*seq, b"a:b:c:d:e", "merge({l},{r})");
+            assert_eq!(head_count(g), 1, "merge({l},{r})");
+        }
+    }
+
+    /// Same as [`test_merge_rejects_ancestor_pair`], across a finalize
+    /// command. Previously `merge(c, x)` replayed `c` after the finalize, and
+    /// `merge(a, x)` tripped a debug assertion in the braid.
+    #[test]
+    fn test_merge_rejects_ancestor_pair_across_finalize() {
+        for (l, r) in [("a", "fff1"), ("b", "fff1"), ("a", "x"), ("c", "x")] {
+            let mut gb = graph! {
+                ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+                "a";
+                "a" < "b" "c";
+                "c" < finalize "fff1";
+                "fff1" < "x";
+                commit;
+            };
+            let res = gb.merge((mkid(l), mkid(r)), &[mkid("m")]);
+            assert!(
+                matches!(res, Err(ClientError::InvalidMerge(_))),
+                "merge({l},{r}) -> {res:?}"
+            );
+            gb.commit().unwrap();
+
+            let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+            let seq = lookup(g, "seq").unwrap();
+            assert_eq!(&*seq, b"a:b:c:fff1:x", "merge({l},{r})");
+        }
+    }
+
+    /// Concurrent parents are still accepted.
+    #[test]
+    fn test_merge_accepts_concurrent_pair() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "a";
+            "a" < "b";
+            "a" < "c";
+            commit;
+        };
+        gb.merge((mkid("b"), mkid("c")), &[mkid("m")]).unwrap();
+        gb.commit().unwrap();
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        assert_eq!(head_count(g), 1);
     }
 
     #[cfg(feature = "graphviz")]
