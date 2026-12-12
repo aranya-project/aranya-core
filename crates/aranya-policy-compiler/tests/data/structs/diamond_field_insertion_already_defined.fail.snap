@@ -1,0 +1,6 @@
+error: the name `x` is defined multiple times
+  |
+4 | struct D { +B, +C }
+  |             -   ^ re-defined as field `x` of struct `C` here
+  |             |
+  |             defined as field `x` of struct `B` previously
