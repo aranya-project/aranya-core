@@ -52,7 +52,11 @@ impl<E: SimpleError> Error for E {
             }
             annotation
         });
-        report.push(title.element(Snippet::source(input).annotations(annotations)));
+        let group = title.element(Snippet::source(input).annotations(annotations));
+        let group = self.notes().into_iter().fold(group, |group, note| {
+            group.element(Level::NOTE.message(note))
+        });
+        report.push(group);
     }
 }
 
@@ -61,7 +65,12 @@ trait SimpleError: Send + Sync + 'static {
     fn title(&self) -> Cow<'_, str> {
         self.description()
     }
+    /// Messages pointing to locations of errors or previous definitions.
     fn annotations(&self) -> impl IntoIterator<Item = (Span, Cow<'_, str>)>;
+    /// Spanless notes rendered after the annotated snippet.
+    fn notes(&self) -> impl IntoIterator<Item = Cow<'_, str>> {
+        core::iter::empty()
+    }
 }
 
 fn just(span: Span) -> core::iter::Once<(Span, Cow<'static, str>)> {
@@ -290,20 +299,26 @@ impl SimpleError for error::AlreadyDefined {
         if let error::Reference::Flavor(_) = prev {
             return vec![(primary.span(), format!("reserved for {prev}").into())];
         }
-        if prev.span().is_empty() {
-            let msg = match prev {
-                error::Reference::Callable(_) => "already defined by a builtin".into(),
-                _ => format!("already defined as {prev}").into(),
-            };
-            return vec![(primary.span(), msg)];
+        let mut annotations = vec![(
+            primary.span(),
+            format!("re-defined as {primary} here").into(),
+        )];
+        if !prev.span().is_empty() {
+            annotations.push((prev.span(), format!("defined as {prev} previously").into()));
         }
-        vec![
-            (
-                primary.span(),
-                format!("re-defined as {primary} here").into(),
-            ),
-            (prev.span(), format!("defined as {prev} previously").into()),
-        ]
+        annotations
+    }
+    fn notes(&self) -> impl IntoIterator<Item = Cow<'_, str>> {
+        let Self { prev, .. } = self;
+        // Builtins and FFI definitions have no source location, so describe
+        // the previous definition in a note instead of a label.
+        if !prev.span().is_empty() || matches!(prev, error::Reference::Flavor(_)) {
+            return None;
+        }
+        Some(match prev {
+            error::Reference::Callable(_) => "already defined by a builtin".into(),
+            _ => format!("already defined as {prev}").into(),
+        })
     }
 }
 
