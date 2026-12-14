@@ -29,8 +29,9 @@ pub(crate) enum SyncRequestMessage {
         session_id: u128,
         /// Specifies the graph to be synced.
         graph_id: GraphId,
-        /// Specifies the maximum number of bytes worth of commands that
-        /// the requester wishes to receive.
+        /// The most message bytes the requester wishes to receive in
+        /// `SyncResponse`s. The first `SyncResponse` is sent regardless, so
+        /// 0 asks for one.
         max_bytes: u64,
         /// Sample of the commands held by the requester. The responder should
         /// respond with any commands that the requester may not have based on
@@ -149,6 +150,12 @@ impl SyncRequester {
             max_bytes: 0,
             next_message_index: 0,
         }
+    }
+
+    /// Sets the most message bytes to ask the responder for, beyond its
+    /// first reply, which is always sent. Defaults to 0: one reply.
+    pub fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
     }
 
     /// The graph this requester syncs.

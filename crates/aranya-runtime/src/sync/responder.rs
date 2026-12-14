@@ -177,10 +177,9 @@ pub(crate) enum SyncResponseMessage {
     SyncResponse {
         /// A random-value produced by a cryptographically secure RNG.
         session_id: u128,
-        /// If the responder intends to send a value of command bytes
-        /// greater than the responder's configured maximum, the responder
-        /// will send more than one `SyncResponse`. The first message has an
-        /// index of 1, and each following is incremented.
+        /// The responder sends `SyncResponse`s until the requester lacks
+        /// nothing or the next would overrun `SyncRequest.max_bytes`. The
+        /// first has an index of 0, and each following is incremented.
         response_index: u64,
         /// Commands that the responder believes the requester does not have.
         commands: Vec<CommandMeta, COMMAND_RESPONSE_MAX>,
@@ -195,7 +194,7 @@ pub(crate) enum SyncResponseMessage {
         /// A random-value produced by a cryptographically secure RNG
         /// corresponding to the `session_id` in the initial `SyncRequest`.
         session_id: u128,
-        /// Largest index of any `SyncResponse`
+        /// How many `SyncResponse`s the session sent.
         max_index: u64,
         /// Set `true` if this message was sent due to reaching the `max_bytes`
         /// budget.
@@ -245,20 +244,22 @@ pub struct SyncResponder {
     session_id: Option<u128>,
     graph_id: Option<GraphId>,
     state: SyncResponderState,
-    bytes_sent: u64,
-    next_send: usize,
+    /// Message bytes the requester will still accept. The first reply goes
+    /// out regardless.
+    budget: u64,
     message_index: usize,
     has: Vec<Address, COMMAND_SAMPLE_MAX>,
     /// How many of the first commands in `has` are session heads.
     session_heads: usize,
     /// Whether the requester asked us to forget what we know it holds.
     reset: bool,
-    to_send: Vec<Location, SEGMENT_BUFFER_MAX>,
+    /// The commands in `has` that we hold, resolved once the session
+    /// starts.
+    have: Vec<Location, COMMAND_SAMPLE_MAX>,
+    stream: SegmentStream,
     /// Whether the next reply may carry a sample. Only the first reply to a
     /// request does.
     send_sample: bool,
-    /// Whether `to_send` left out commands the requester needs.
-    truncated: bool,
 }
 
 impl Default for SyncResponder {
@@ -292,15 +293,14 @@ impl SyncResponder {
             session_id: None,
             graph_id: None,
             state: SyncResponderState::New,
-            bytes_sent: 0,
-            next_send: 0,
+            budget: 0,
             message_index: 0,
             has: Vec::new(),
             session_heads: 0,
             reset: false,
-            to_send: Vec::new(),
+            have: Vec::new(),
+            stream: SegmentStream::new(),
             send_sample: false,
-            truncated: false,
         }
     }
 
@@ -308,7 +308,7 @@ impl SyncResponder {
     pub fn ready(&self) -> bool {
         use SyncResponderState::*;
         match self.state {
-            Reset | Start | Send => true, // TODO(chip): For Send, check whether to_send has anything to send
+            Reset | Start | Send => true,
             New | Idle | Stopped => false,
         }
     }
@@ -355,25 +355,26 @@ impl SyncResponder {
                 // Treat the resolved sample as held directly, since adding it
                 // to a full cache can evict some of it. Session heads are
                 // not committed by the requester, so they are not cached.
-                let mut have = vec::Vec::new();
+                self.have.clear();
+                self.stream.reset();
                 for (i, &command) in self.has.iter().enumerate() {
                     // Commands not in our graph are ignored.
                     let Some(loc) = storage.get_location(command, &mut buffers.primary)? else {
                         continue;
                     };
-                    have.push(loc);
+                    self.have
+                        .push(loc)
+                        .ok()
+                        .assume("`have` holds as many as `has`")?;
                     if i >= self.session_heads {
                         response_cache.insert(storage, command, loc, &mut buffers.primary, &rng)?;
                     }
                 }
-                have.extend(response_cache.heads().iter().map(|h| h.location()));
-                (self.to_send, self.truncated) =
-                    Self::find_needed_segments(have, storage, buffers)?;
                 self.send_sample = true;
 
-                self.get_next(target, provider, response_cache, rng)?
+                self.get_next(target, provider, response_cache, buffers, rng)?
             }
-            S::Send => self.get_next(target, provider, response_cache, rng)?,
+            S::Send => self.get_next(target, provider, response_cache, buffers, rng)?,
             S::Reset => {
                 self.state = S::Stopped;
                 let message = SyncResponseMessage::EndSession {
@@ -438,12 +439,10 @@ impl SyncResponder {
             } => {
                 self.state = SyncResponderState::Start;
                 self.graph_id = Some(graph_id);
-                self.bytes_sent = max_bytes;
-                self.to_send = Vec::new();
+                self.budget = max_bytes;
                 self.has = commands;
                 self.session_heads = session_heads;
                 self.reset = reset;
-                self.next_send = 0;
                 return Ok(());
             }
             // Neither of these is implemented yet, and a peer can send either
@@ -459,10 +458,6 @@ impl SyncResponder {
         }
 
         Ok(())
-    }
-
-    fn write_sync_type(target: &mut [u8], msg: SyncType) -> Result<usize, SyncError> {
-        Ok(postcard::to_slice(&msg, target)?.len())
     }
 
     fn write(target: &mut [u8], msg: SyncResponseMessage) -> Result<usize, SyncError> {
@@ -633,70 +628,89 @@ impl SyncResponder {
         Ok((collected, truncated))
     }
 
+    /// Writes the session's next reply: a [`SyncResponseMessage::SyncResponse`]
+    /// with the next commands the requester lacks, or a
+    /// [`SyncResponseMessage::SyncEnd`] once it lacks nothing or the next
+    /// reply would overrun the budget.
+    ///
+    /// The session advances only once a reply is written, so a failed call
+    /// can be retried, with a larger buffer, say.
     fn get_next(
         &mut self,
         target: &mut [u8],
         provider: &mut impl StorageProvider,
         response_cache: &PeerCache,
+        buffers: &mut TraversalBuffers,
         rng: impl Csprng,
     ) -> Result<usize, SyncError> {
-        if self.next_send >= self.to_send.len() {
-            self.state = SyncResponderState::Idle;
-            let message = SyncResponseMessage::SyncEnd {
-                session_id: self.session_id()?,
-                max_index: self.message_index as u64,
-                remaining: false,
-            };
-            let length = Self::write(target, message)?;
-            return Ok(length);
-        }
+        let graph_id = self.graph_id.assume("graph_id is set")?;
+        let session_id = self.session_id()?;
+        let storage = provider.get_storage(graph_id)?;
+        let first = self.message_index == 0;
+        let budget = self.budget;
+        let response_index = self.message_index as u64;
+        let send_sample = self.send_sample;
+        let mut over_budget = false;
 
-        let (commands, command_data, next_send) = self.get_commands(provider)?;
-
-        // If the requester will still lack commands after this reply, because
-        // `to_send` left some out or this reply didn't fit all of it, sample
-        // our graph so it can tell us what it holds that its own sample
-        // missed.
-        let incomplete = self.truncated || next_send < self.to_send.len();
-        let mut sample = Vec::new();
-        if core::mem::take(&mut self.send_sample) && incomplete {
-            let graph_id = self.graph_id.assume("graph_id is set")?;
-            let storage = provider.get_storage(graph_id)?;
-            let heads: vec::Vec<Address> = storage
-                .get_heads()?
-                .iter()
-                .map(LocatedAddress::address)
-                .collect();
-            (sample, _) =
-                sample::build(&*storage, [&heads], response_cache.heads(), rng, |addr| {
-                    commands.iter().any(|meta| meta.id == addr.id)
+        let have = self
+            .have
+            .iter()
+            .copied()
+            .chain(response_cache.heads().iter().map(|h| h.location()));
+        let written =
+            self.stream
+                .next(&*storage, have, buffers, |commands, command_data, more| {
+                    // If the requester will still lack commands after this reply,
+                    // sample our graph so it can tell us what it holds that its
+                    // own sample missed.
+                    let mut sample = Vec::new();
+                    if send_sample && more {
+                        let heads: vec::Vec<Address> = storage
+                            .get_heads()?
+                            .iter()
+                            .map(LocatedAddress::address)
+                            .collect();
+                        (sample, _) = sample::build(
+                            &*storage,
+                            [&heads],
+                            response_cache.heads(),
+                            rng,
+                            |addr| commands.iter().any(|meta| meta.id == addr.id),
+                        )?;
+                    }
+                    let message = SyncResponseMessage::SyncResponse {
+                        session_id,
+                        response_index,
+                        commands,
+                        sample,
+                    };
+                    let len = write_with_data(target, &message, command_data)?;
+                    let bytes = u64::try_from(len).assume("a message length fits in u64")?;
+                    if !first && bytes > budget {
+                        over_budget = true;
+                        return Ok(None);
+                    }
+                    Ok(Some(len))
                 })?;
+
+        if let Some(len) = written {
+            self.send_sample = false;
+            let bytes = u64::try_from(len).assume("a message length fits in u64")?;
+            self.budget = self.budget.saturating_sub(bytes);
+            self.message_index = self
+                .message_index
+                .checked_add(1)
+                .assume("message_index overflow")?;
+            return Ok(len);
         }
 
-        let message = SyncResponseMessage::SyncResponse {
-            session_id: self.session_id()?,
-            response_index: self.message_index as u64,
-            commands,
-            sample,
+        self.state = SyncResponderState::Idle;
+        let message = SyncResponseMessage::SyncEnd {
+            session_id,
+            max_index: self.message_index as u64,
+            remaining: over_budget,
         };
-
-        let length = Self::write(target, message)?;
-        let total_length = length
-            .checked_add(command_data.len())
-            .assume("length + command_data_length mustn't overflow")?;
-        // Don't advance the session until the whole message fits, so the
-        // caller can retry with a larger buffer without losing commands.
-        let data_target = target
-            .get_mut(length..total_length)
-            .ok_or(SyncError::BufferTooSmall)?;
-        data_target.copy_from_slice(&command_data);
-
-        self.message_index = self
-            .message_index
-            .checked_add(1)
-            .assume("message_index overflow")?;
-        self.next_send = next_send;
-        Ok(total_length)
+        Self::write(target, message)
     }
 
     /// Writes a sync push message to target for the peer. The message will
@@ -709,21 +723,14 @@ impl SyncResponder {
         response_cache: &PeerCache,
         buffers: &mut TraversalBuffers,
     ) -> Result<usize, SyncError> {
-        use SyncResponderState as S;
+        // `push` is public; calling it before a sync request set the graph
+        // id is a usage error, not a bug.
         let Some(graph_id) = self.graph_id else {
-            // `push` is public; calling it before a sync request set the
-            // graph id is a usage error, not a bug.
-            self.state = S::Reset;
+            self.state = SyncResponderState::Reset;
             return Err(SyncError::NotReady);
         };
-
-        let storage = match provider.get_storage(graph_id) {
-            Ok(s) => s,
-            Err(e) => {
-                self.state = S::Reset;
-                return Err(e.into());
-            }
-        };
+        let session_id = self.session_id()?;
+        let storage = provider.get_storage(graph_id)?;
         let mut have: vec::Vec<Location> = response_cache
             .heads()
             .iter()
@@ -734,58 +741,31 @@ impl SyncResponder {
                 have.push(location);
             }
         }
-        (self.to_send, _) = Self::find_needed_segments(have, storage, buffers)?;
-        let (commands, command_data, next_send) = self.get_commands(provider)?;
-        let mut length = 0;
-        if !commands.is_empty() {
-            let message = SyncType::Push {
-                message: SyncResponseMessage::SyncResponse {
-                    session_id: self.session_id()?,
-                    response_index: self.message_index as u64,
-                    commands,
-                    sample: Vec::new(),
-                },
-                graph_id,
-            };
-
-            length = Self::write_sync_type(target, message)?;
-            let total_length = length
-                .checked_add(command_data.len())
-                .assume("length + command_data_length mustn't overflow")?;
-            // Don't advance the session until the whole message fits, so the
-            // caller can retry with a larger buffer without losing commands.
-            let data_target = target
-                .get_mut(length..total_length)
-                .ok_or(SyncError::BufferTooSmall)?;
-            data_target.copy_from_slice(&command_data);
-
-            self.message_index = self
-                .message_index
-                .checked_add(1)
-                .assume("message_index increment overflow")?;
-            self.next_send = next_send;
-            length = total_length;
-        }
-        Ok(length)
-    }
-
-    fn get_commands(
-        &mut self,
-        provider: &mut impl StorageProvider,
-    ) -> Result<CommandBatch, SyncError> {
-        let Some(graph_id) = self.graph_id.as_ref() else {
-            self.state = SyncResponderState::Reset;
-            bug!("get_next called before graph_id was set");
+        // Each push computes what the peer lacks afresh.
+        self.stream.reset();
+        let response_index = self.message_index as u64;
+        let written = self
+            .stream
+            .next(&*storage, have, buffers, |commands, command_data, _| {
+                let message = SyncType::Push {
+                    message: SyncResponseMessage::SyncResponse {
+                        session_id,
+                        response_index,
+                        commands,
+                        sample: Vec::new(),
+                    },
+                    graph_id,
+                };
+                write_with_data(target, &message, command_data).map(Some)
+            })?;
+        let Some(len) = written else {
+            return Ok(0);
         };
-        let storage = match provider.get_storage(*graph_id) {
-            Ok(s) => s,
-            Err(e) => {
-                self.state = SyncResponderState::Reset;
-                return Err(e.into());
-            }
-        };
-        collect_commands(&*storage, &mut self.to_send, self.next_send)
-            .inspect_err(|_| self.state = SyncResponderState::Reset)
+        self.message_index = self
+            .message_index
+            .checked_add(1)
+            .assume("message_index increment overflow")?;
+        Ok(len)
     }
 
     fn session_id(&self) -> Result<u128, SyncError> {
@@ -907,34 +887,43 @@ impl SegmentStream {
     }
 
     /// Collects the next message's commands, starting a batch if none is in
-    /// progress, and hands them to `write`, which returns the message's
-    /// length. Returns 0, without calling `write`, when the peer needs
+    /// progress, and hands them to `write` with whether more follows them.
+    /// `write` returns the message's length, or `None` to decline sending
+    /// it. Returns `None`, without calling `write`, when the peer needs
     /// nothing beyond what `have` and earlier batches cover.
     ///
     /// `have` is what the peer is known to hold; it is read only when a
-    /// batch starts. The stream advances only once `write` succeeds, so a
-    /// failed write can be retried.
-    pub(crate) fn next<I>(
+    /// batch starts. The stream advances only once `write` returns a
+    /// length, so a declined or failed message can be retried.
+    pub(crate) fn next<I, W>(
         &mut self,
         storage: &impl Storage,
         have: I,
         buffers: &mut TraversalBuffers,
-        write: impl FnOnce(Vec<CommandMeta, COMMAND_RESPONSE_MAX>, &[u8]) -> Result<usize, SyncError>,
-    ) -> Result<usize, SyncError>
+        write: W,
+    ) -> Result<Option<usize>, SyncError>
     where
         I: IntoIterator<Item = Location>,
+        W: FnOnce(
+            Vec<CommandMeta, COMMAND_RESPONSE_MAX>,
+            &[u8],
+            bool,
+        ) -> Result<Option<usize>, SyncError>,
     {
         if self.next_send >= self.to_send.len() {
             self.start_batch(storage, have, buffers)?;
         }
         if self.next_send >= self.to_send.len() {
-            return Ok(0);
+            return Ok(None);
         }
         let (commands, command_data, next_send) =
             collect_commands(storage, &mut self.to_send, self.next_send)?;
-        let len = write(commands, &command_data)?;
+        let more = next_send < self.to_send.len() || self.truncated;
+        let Some(len) = write(commands, &command_data, more)? else {
+            return Ok(None);
+        };
         self.next_send = next_send;
-        Ok(len)
+        Ok(Some(len))
     }
 
     /// Computes the next batch from `have` and the record of what was sent,
@@ -1076,7 +1065,7 @@ impl PushStream {
     ) -> Result<usize, SyncError> {
         let storage = provider.get_storage(graph_id)?;
         let have = cache.heads().iter().map(|h| h.location());
-        stream.next(&*storage, have, buffers, |commands, command_data| {
+        let written = stream.next(&*storage, have, buffers, |commands, command_data, _| {
             let mut id = [0u8; 16];
             rng.fill_bytes(&mut id);
             // Each push stands alone, so receivers that decode every push
@@ -1090,8 +1079,9 @@ impl PushStream {
                 },
                 graph_id,
             };
-            write_with_data(target, &message, command_data)
-        })
+            write_with_data(target, &message, command_data).map(Some)
+        })?;
+        Ok(written.unwrap_or(0))
     }
 }
 
@@ -1099,7 +1089,7 @@ impl PushStream {
 /// the total length.
 fn write_with_data(
     target: &mut [u8],
-    message: &SyncType,
+    message: &impl Serialize,
     command_data: &[u8],
 ) -> Result<usize, SyncError> {
     let length = postcard::to_slice(message, target)?.len();
@@ -1173,22 +1163,47 @@ mod tests {
         sink
     }
 
+    /// What one session sent.
+    #[derive(Debug, Default)]
+    struct Session {
+        /// New commands the requester accepted.
+        received: usize,
+        /// Commands the replies carried.
+        carried: usize,
+        /// The length of each `SyncResponse`.
+        responses: vec::Vec<usize>,
+        /// The `SyncEnd` said the budget ran out.
+        remaining: bool,
+    }
+
     /// Runs one complete sync session from `source` (responder side) to
-    /// `dest` (requester side), reusing a single `SyncResponder` and polling
-    /// it repeatedly until it reports `SyncEnd`, exactly like a production
-    /// transport's poll loop. Returns the number of new commands `dest`
-    /// accepted.
+    /// `dest` (requester side) with no budget limit. Returns the number of
+    /// new commands `dest` accepted.
     fn run_full_session(
         source: &mut TestClient,
         dest: &mut TestClient,
         graph_id: GraphId,
     ) -> usize {
+        run_session(source, dest, graph_id, u64::MAX).received
+    }
+
+    /// Runs one sync session from `source` (responder side) to `dest`
+    /// (requester side), asking for `max_bytes`, reusing a single
+    /// `SyncResponder` and polling it until it reports `SyncEnd`, exactly
+    /// like a production transport's poll loop.
+    fn run_session(
+        source: &mut TestClient,
+        dest: &mut TestClient,
+        graph_id: GraphId,
+        max_bytes: u64,
+    ) -> Session {
         let mut sink = new_sink();
         let mut rt_buffers = RuntimeBuffers::new();
         let mut req_cache = PeerCache::new();
         let mut resp_cache = PeerCache::new();
 
         let mut requester = SyncRequester::new(graph_id, Rng);
+        requester.set_max_bytes(max_bytes);
         let mut responder = SyncResponder::new();
 
         let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
@@ -1202,7 +1217,7 @@ mod tests {
         }
 
         let mut trx = dest.transaction(graph_id);
-        let mut received = 0;
+        let mut session = Session::default();
         let mut rounds = 0;
         while responder.ready() {
             rounds += 1;
@@ -1216,17 +1231,20 @@ mod tests {
                     Rng,
                 )
                 .expect("responder poll");
-            if len == 0 {
-                break;
+            let (message, _): (SyncResponseMessage, _) =
+                postcard::take_from_bytes(&buffer[..len]).expect("decode reply");
+            if let SyncResponseMessage::SyncEnd { remaining, .. } = message {
+                session.remaining = remaining;
             }
             let Some(reply) = requester
                 .receive(&buffer[..len], &mut req_cache)
                 .expect("requester receive")
             else {
-                // SyncEnd: the responder claims the session is complete.
                 break;
             };
-            received += dest
+            session.responses.push(len);
+            session.carried += reply.commands().len();
+            session.received += dest
                 .add_commands(
                     &mut trx,
                     &mut sink,
@@ -1236,9 +1254,10 @@ mod tests {
                 )
                 .expect("add_commands");
         }
+        assert!(!responder.ready(), "the session ends with SyncEnd");
         dest.commit(trx, &mut sink, &mut rt_buffers, mem_spill)
             .expect("commit");
-        received
+        session
     }
 
     /// Builds a client whose graph is `2 * stage` commands arranged so a
@@ -2102,5 +2121,99 @@ mod tests {
         let sent = push_until_done(&mut stream, &mut a, &mut c, graph_id, &PeerCache::new());
         assert_eq!(sent.len(), 600);
         assert_unique(&sent);
+    }
+
+    /// A budget of 0 gets one reply, and the `SyncEnd` says more remains.
+    #[test]
+    fn zero_budget_sends_one_response() {
+        let (mut a, graph_id) = client_with_commands(300);
+        let mut b = new_client();
+        let session = run_session(&mut a, &mut b, graph_id, 0);
+        assert_eq!(session.responses.len(), 1);
+        assert_eq!(session.received, COMMAND_RESPONSE_MAX);
+        assert!(session.remaining);
+    }
+
+    /// With room in the budget, one request streams the whole graph.
+    #[test]
+    fn full_budget_streams_whole_graph() {
+        let (mut a, graph_id) = client_with_commands(300);
+        let mut b = new_client();
+        let session = run_session(&mut a, &mut b, graph_id, u64::MAX);
+        assert!(session.responses.len() > 1);
+        assert_eq!(session.received, 300);
+        assert!(!session.remaining);
+        assert_eq!(
+            b.head_address(graph_id).expect("b head"),
+            a.head_address(graph_id).expect("a head"),
+        );
+    }
+
+    /// The session stops before the reply that would overrun the budget,
+    /// and the next session picks up where it stopped.
+    #[test]
+    fn budget_stops_between_responses() {
+        let (mut a, graph_id) = client_with_commands(300);
+        let lens = run_session(&mut a, &mut new_client(), graph_id, u64::MAX).responses;
+        assert!(lens.len() >= 3);
+
+        // The random session id's encoding varies a few bytes in length;
+        // the slack covers that and is far short of a third reply.
+        let mut b = new_client();
+        let budget = (lens[0] + lens[1] + 64) as u64;
+        let session = run_session(&mut a, &mut b, graph_id, budget);
+        assert_eq!(session.responses.len(), 2);
+        assert!(session.remaining);
+
+        let rest = run_session(&mut a, &mut b, graph_id, u64::MAX);
+        assert_eq!(session.received + rest.received, 300);
+        assert!(!rest.remaining);
+        assert_eq!(
+            b.head_address(graph_id).expect("b head"),
+            a.head_address(graph_id).expect("a head"),
+        );
+    }
+
+    /// A graph with more segments than one batch holds streams across
+    /// batches in one session, each command once.
+    #[test]
+    fn full_budget_streams_across_batches() {
+        let (mut a, graph_id) = client_with_commands(1);
+        let mut b = new_client();
+        run_full_session(&mut a, &mut b, graph_id);
+        extend_chain(&mut a, graph_id, 1..300);
+        extend_chain(&mut b, graph_id, 5000..5300);
+        for _ in 0..20 {
+            let ex = exchange(
+                &mut a,
+                &mut b,
+                graph_id,
+                &mut PeerCache::new(),
+                &mut PeerCache::new(),
+            );
+            if ex.sent.is_empty() {
+                break;
+            }
+        }
+
+        let mut c = new_client();
+        let session = run_session(&mut a, &mut c, graph_id, u64::MAX);
+        assert_eq!(session.received, 600);
+        assert_eq!(session.carried, 600, "a command was sent twice");
+        assert!(!session.remaining);
+        let heads = |client: &mut TestClient| {
+            let storage = client.provider().get_storage(graph_id).expect("storage");
+            let mut heads: vec::Vec<CmdId> = storage
+                .get_heads()
+                .expect("heads")
+                .iter()
+                .map(|h| h.id)
+                .collect();
+            heads.sort();
+            heads
+        };
+        let a_heads = heads(&mut a);
+        assert_eq!(a_heads.len(), 2);
+        assert_eq!(heads(&mut c), a_heads);
     }
 }
