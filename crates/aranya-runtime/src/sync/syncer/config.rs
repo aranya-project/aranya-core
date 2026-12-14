@@ -14,6 +14,12 @@ pub struct PeerConfig {
     /// with [`Syncer::hello_subscribe`](super::Syncer::hello_subscribe) so
     /// the peer sends them.
     pub sync_on_hello: bool,
+    /// Message bytes each poll asks the peer to answer with, beyond its
+    /// first reply, which is always sent. The peer streams replies until
+    /// we lack nothing or the next would overrun this; when it overran,
+    /// the next poll is due at once. 0, the default, asks for one reply
+    /// per poll.
+    pub max_bytes: u64,
 }
 
 impl PeerConfig {
@@ -24,6 +30,7 @@ impl PeerConfig {
             interval: Some(interval),
             sync_now: true,
             sync_on_hello: false,
+            max_bytes: 0,
         }
     }
 
@@ -34,7 +41,15 @@ impl PeerConfig {
             interval: None,
             sync_now: true,
             sync_on_hello: false,
+            max_bytes: 0,
         }
+    }
+
+    /// Asks the peer to answer each poll with up to `max_bytes` of
+    /// replies; see [`max_bytes`](Self::max_bytes).
+    #[must_use]
+    pub const fn with_max_bytes(self, max_bytes: u64) -> Self {
+        Self { max_bytes, ..self }
     }
 }
 

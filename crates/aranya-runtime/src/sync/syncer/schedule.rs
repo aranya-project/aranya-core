@@ -528,6 +528,12 @@ impl<S: SyncSlots> Schedule<S> {
             .map(|slot| &mut slot.cache)
     }
 
+    /// The bytes of replies each poll of `peer` asks for.
+    pub(crate) fn poll_budget(&self, graph_id: GraphId, peer: &S::Peer) -> u64 {
+        self.slot(graph_id, peer)
+            .map_or(0, |slot| slot.config.max_bytes)
+    }
+
     /// The cache for `(graph_id, peer)`, creating its slot on a miss.
     pub(crate) fn cache_or_insert(
         &mut self,

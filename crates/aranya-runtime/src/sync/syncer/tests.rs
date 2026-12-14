@@ -1509,3 +1509,75 @@ fn removing_a_peer_ends_its_answer() {
         Inbound::Ignored(IgnoreReason::StaleToken)
     );
 }
+
+#[test]
+fn budget_streams_a_catch_up_in_one_poll() {
+    let mut net = Net::new(&["a", "b", "c"]);
+    let g = seeded(&mut net, "a", 300);
+    // "b" asks for one reply per poll, "c" for as many as it takes.
+    net.node("b")
+        .syncer
+        .add_peer("a", g, PeerConfig::immediate(), at(0))
+        .unwrap();
+    net.node("c")
+        .syncer
+        .add_peer(
+            "a",
+            g,
+            PeerConfig::immediate().with_max_bytes(u64::MAX),
+            at(0),
+        )
+        .unwrap();
+    net.settle(at(0));
+    net.assert_same_head(g, "a", "b");
+    net.assert_same_head(g, "a", "c");
+    assert!(net.node("b").polls_sent() > 1);
+    assert_eq!(net.node("c").polls_sent(), 1);
+}
+
+#[test]
+fn budget_overrun_polls_again_at_once() {
+    // Measure the replies an unlimited budget gets.
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 300);
+    net.node("b")
+        .syncer
+        .add_peer(
+            "a",
+            g,
+            PeerConfig::immediate().with_max_bytes(u64::MAX),
+            at(0),
+        )
+        .unwrap();
+    net.settle(at(0));
+    let lens: Vec<usize> = net
+        .node("a")
+        .got
+        .iter()
+        .filter_map(|inbound| match inbound {
+            Inbound::Reply { len, more: Some(_) } => Some(*len),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lens.len(), 4, "three full replies, one partial");
+
+    // Room for two replies a poll: the first poll stops short of the
+    // third, and the next, due at once, brings the rest.
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 300);
+    // The random session id's encoding varies a few bytes in length; the
+    // slack covers that and is far short of a third reply.
+    let budget = (lens[0] + lens[1] + 64) as u64;
+    net.node("b")
+        .syncer
+        .add_peer(
+            "a",
+            g,
+            PeerConfig::immediate().with_max_bytes(budget),
+            at(0),
+        )
+        .unwrap();
+    net.settle(at(0));
+    net.assert_same_head(g, "a", "b");
+    assert_eq!(net.node("b").polls_sent(), 2);
+}

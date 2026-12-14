@@ -105,6 +105,7 @@ fn interval_without_sync_now_waits_one_period() {
         interval: Some(secs(10)),
         sync_now: false,
         sync_on_hello: false,
+        max_bytes: 0,
     };
     s.add_peer("a", gid(1), cfg, at(5)).unwrap();
     assert!(drain(&mut s, at(5)).is_empty());
@@ -671,7 +672,7 @@ proptest! {
         for op in ops {
             match op {
                 Op::AddPeer(p, g, iv, sync_now) => {
-                    let cfg = PeerConfig { interval: iv.map(secs), sync_now, sync_on_hello: false };
+                    let cfg = PeerConfig { interval: iv.map(secs), sync_now, ..PeerConfig::default() };
                     s.add_peer(PEERS[p as usize], gid(g), cfg, now).unwrap();
                 }
                 Op::RemovePeer(p, g) => { s.remove_peer(&PEERS[p as usize], gid(g)); }

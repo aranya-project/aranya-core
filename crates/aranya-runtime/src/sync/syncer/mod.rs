@@ -1080,6 +1080,7 @@ where
         R: Csprng,
     {
         let mut requester = SyncRequester::new(graph_id, cx.rng);
+        requester.set_max_bytes(self.schedule.poll_budget(graph_id, &peer));
         let encoded = match self.schedule.cache(graph_id, &peer) {
             Some(cache) => requester.poll(out, cx.client.provider(), cache.session_heads(), cx.rng),
             // A poll only comes due from a slot, which holds the cache.
