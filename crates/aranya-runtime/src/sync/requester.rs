@@ -115,6 +115,17 @@ enum SyncRequesterState {
     Reset,
 }
 
+/// How a session the requester opened ended.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionEnd {
+    /// The responder sent everything we lacked.
+    Complete,
+    /// The responder stopped at our budget with more to send.
+    Remaining,
+    /// The responder ended the session without finishing it.
+    Closed,
+}
+
 #[derive(Debug)]
 pub struct SyncRequester {
     session_id: u128,
@@ -122,6 +133,8 @@ pub struct SyncRequester {
     state: SyncRequesterState,
     max_bytes: u64,
     next_message_index: u64,
+    /// The `SyncEnd` said the responder stopped at our budget.
+    remaining: bool,
 }
 
 impl SyncRequester {
@@ -138,6 +151,7 @@ impl SyncRequester {
             state: SyncRequesterState::New,
             max_bytes: 0,
             next_message_index: 0,
+            remaining: false,
         }
     }
 
@@ -149,6 +163,7 @@ impl SyncRequester {
             state: SyncRequesterState::Waiting,
             max_bytes: 0,
             next_message_index: 0,
+            remaining: false,
         }
     }
 
@@ -161,6 +176,17 @@ impl SyncRequester {
     /// The graph this requester syncs.
     pub fn graph_id(&self) -> GraphId {
         self.graph_id
+    }
+
+    /// How the session ended, or `None` while the responder may send more.
+    pub(crate) fn session_end(&self) -> Option<SessionEnd> {
+        use SyncRequesterState as S;
+        match self.state {
+            S::PartialSync if self.remaining => Some(SessionEnd::Remaining),
+            S::PartialSync => Some(SessionEnd::Complete),
+            S::Closed => Some(SessionEnd::Closed),
+            S::New | S::Start | S::Waiting | S::Idle | S::Resync | S::Reset => None,
+        }
     }
 
     /// Returns true if [`Self::poll`] would produce a message.
@@ -318,7 +344,11 @@ impl SyncRequester {
                 })
             }
 
-            SyncResponseMessage::SyncEnd { max_index, .. } => {
+            SyncResponseMessage::SyncEnd {
+                max_index,
+                remaining,
+                ..
+            } => {
                 if !matches!(
                     self.state,
                     SyncRequesterState::Start | SyncRequesterState::Waiting
@@ -332,6 +362,7 @@ impl SyncRequester {
                 }
 
                 self.state = SyncRequesterState::PartialSync;
+                self.remaining = remaining;
 
                 None
             }

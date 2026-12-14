@@ -126,22 +126,29 @@ where
         on_request(request);
 
         let cx = &mut context(response_client, sink, buffers);
-        let Inbound::Reply { len } =
-            response_syncer.handle_incoming(requester.clone(), request, now, cx, &mut reply)?
-        else {
-            return Err(bug("a poll is answered"));
-        };
-        let reply = reply
-            .get(..len)
-            .ok_or_else(|| bug("reply fits its buffer"))?;
-
-        let cx = &mut context(request_client, sink, buffers);
-        if let Inbound::Committed { count } =
-            request_syncer.handle_reply(outbound.into_token(), reply, now, cx)?
-        {
-            received = received
-                .checked_add(count)
-                .ok_or_else(|| bug("count fits"))?;
+        let mut inbound =
+            response_syncer.handle_incoming(requester.clone(), request, now, cx, &mut reply)?;
+        let token = outbound.into_token();
+        loop {
+            let Inbound::Reply { len, more } = inbound else {
+                return Err(bug("a poll is answered"));
+            };
+            let bytes = reply
+                .get(..len)
+                .ok_or_else(|| bug("reply fits its buffer"))?;
+            let cx = &mut context(request_client, sink, buffers);
+            if let Inbound::Committed { count } =
+                request_syncer.handle_reply(token.clone(), bytes, now, cx)?
+            {
+                received = received
+                    .checked_add(count)
+                    .ok_or_else(|| bug("count fits"))?;
+            }
+            let Some(more) = more else {
+                break;
+            };
+            let cx = &mut context(response_client, sink, buffers);
+            inbound = response_syncer.next_reply(&requester, more, cx, &mut reply)?;
         }
     }
     // Leave nothing due, so a pull cut short by `max_exchanges` does not
@@ -210,16 +217,26 @@ where
                     .ok_or_else(|| bug("message fits its buffer"))?;
                 let (mut peer_syncer, mut peer_client) = node(outbound.peer())?;
                 let cx = &mut context(&mut peer_client, sink, buffers);
-                let inbound = peer_syncer.handle_incoming(id.clone(), msg, now, cx, &mut reply)?;
-                if outbound.expects_reply() {
-                    let Inbound::Reply { len } = inbound else {
+                let mut inbound =
+                    peer_syncer.handle_incoming(id.clone(), msg, now, cx, &mut reply)?;
+                if !outbound.expects_reply() {
+                    continue;
+                }
+                let token = outbound.into_token();
+                loop {
+                    let Inbound::Reply { len, more } = inbound else {
                         return Err(bug("a poll is answered"));
                     };
-                    let reply = reply
+                    let bytes = reply
                         .get(..len)
                         .ok_or_else(|| bug("reply fits its buffer"))?;
                     let cx = &mut context(&mut client, sink, buffers);
-                    syncer.handle_reply(outbound.into_token(), reply, now, cx)?;
+                    syncer.handle_reply(token.clone(), bytes, now, cx)?;
+                    let Some(more) = more else {
+                        break;
+                    };
+                    let cx = &mut context(&mut peer_client, sink, buffers);
+                    inbound = peer_syncer.next_reply(id, more, cx, &mut reply)?;
                 }
             }
         }

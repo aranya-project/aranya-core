@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     storage::GraphId,
-    sync::{PeerCache, SyncRequester, responder::PushStream},
+    sync::{PeerCache, responder::PushStream},
 };
 
 /// A message that is due: the syncer should encode and emit it.
@@ -158,20 +158,28 @@ impl<S: SyncSlots> Schedule<S> {
         }
     }
 
-    /// Takes the requester of the request `seq` names, if it is still the
-    /// one in flight. The poll timer stays disarmed until
+    /// Takes the request `seq` names, if it is still the one in flight.
+    /// The poll timer stays disarmed until [`poll_sent`](Self::poll_sent)
+    /// puts it back to await more replies or
     /// [`poll_finished`](Self::poll_finished).
     pub(crate) fn take_inflight(
         &mut self,
         graph_id: GraphId,
         peer: &S::Peer,
         seq: u32,
-    ) -> Option<SyncRequester> {
+    ) -> Option<Inflight<S::Instant>> {
         let slot = self.slots.get_mut(graph_id, peer)?;
         if slot.inflight.as_ref().is_none_or(|i| i.seq != seq) {
             return None;
         }
-        slot.inflight.take().map(|i| i.requester)
+        slot.inflight.take()
+    }
+
+    /// Whether the request `seq` names is still in flight.
+    pub(crate) fn is_inflight(&self, graph_id: GraphId, peer: &S::Peer, seq: u32) -> bool {
+        self.slot(graph_id, peer)
+            .and_then(|slot| slot.inflight.as_ref())
+            .is_some_and(|i| i.seq == seq)
     }
 
     /// Fails the request `seq` names, if it is still the one in flight.

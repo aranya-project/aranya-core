@@ -4,9 +4,9 @@
 //! practice and omits encryption and authorization.
 //!
 //! Each connection carries one message from the peer that opened it,
-//! prefixed with its return address, and then the reply, if the message
-//! expects one. Every message is a frame: its length as a little-endian
-//! `u32`, then its bytes.
+//! prefixed with its return address, and then its replies, if it expects
+//! any: a poll is answered with as many as its budget allows. Every message
+//! is a frame: its length as a little-endian `u32`, then its bytes.
 
 #![warn(missing_docs)]
 
@@ -18,11 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use aranya_crypto::Rng;
 use aranya_runtime::{
-    ClientState, Inbound, LibcSpill, Limits, MAX_SYNC_MESSAGE_SIZE, PushConfig, RuntimeBuffers,
-    SyncContext, SyncError, SyncIncoming,
+    ClientState, Inbound, LibcSpill, Limits, MAX_SYNC_MESSAGE_SIZE, MoreReplies, PushConfig,
+    RuntimeBuffers, SyncContext, SyncError, SyncIncoming,
     policy::{PolicyStore, Sink},
     storage::{GraphId, StorageProvider},
 };
@@ -76,12 +76,20 @@ where
     };
     let (peer_address, req) = postcard::take_from_bytes::<SocketAddr>(&req)?;
     let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-    let reply = syncer
+    let mut inbound = syncer
         .lock()
         .expect("poisoned")
         .dispatch(peer_address, req, &mut buffer)?;
-    if let Some(len) = reply {
+    // The lock is not held while a reply is written.
+    while let Inbound::Reply { len, more } = inbound {
         write_frame(&mut stream, &[&buffer[..len]])?;
+        let Some(more) = more else {
+            break;
+        };
+        inbound = syncer
+            .lock()
+            .expect("poisoned")
+            .next_reply(peer_address, more, &mut buffer)?;
     }
     Ok(())
 }
@@ -203,14 +211,15 @@ where
     }
 
     /// Dispatch handles the sync request based on the sync type of the request
-    /// and write the response to target. Returns the reply's length, or
-    /// `None` when the message gets no reply.
+    /// and write the response to target. An [`Inbound::Reply`] says to send
+    /// `target[..len]`, and with `more`, to call
+    /// [`next_reply`](Self::next_reply) for the next.
     pub fn dispatch(
         &mut self,
         peer_address: SocketAddr,
         data: &[u8],
         target: &mut [u8],
-    ) -> Result<Option<usize>> {
+    ) -> Result<Inbound> {
         // A subscriber is due a push at once, a committed push may be due to
         // our own subscribers, and a push that could not be applied makes a
         // poll due.
@@ -236,10 +245,30 @@ where
         if let Some(graph_id) = wakes {
             self.push(graph_id)?;
         }
-        Ok(match inbound? {
-            Inbound::Reply { len } => Some(len),
-            _ => None,
-        })
+        Ok(inbound?)
+    }
+
+    /// Writes the next reply to `peer_address`'s poll into `target`, after
+    /// [`dispatch`](Self::dispatch) or an earlier call said more follow.
+    pub fn next_reply(
+        &mut self,
+        peer_address: SocketAddr,
+        more: MoreReplies,
+        target: &mut [u8],
+    ) -> Result<Inbound> {
+        let mut client = self.client_state.lock().expect("poisoned");
+        let mut sink = self.sink.lock().expect("poisoned");
+        let spill_dir = self.spill_dir.as_path();
+        let mut cx = SyncContext {
+            client: &mut client,
+            sink: sink.deref_mut(),
+            buffers: &mut self.rt_buffers,
+            rng: &Rng,
+            make_spill: || LibcSpill::new(spill_dir),
+        };
+        Ok(self
+            .poller
+            .next_reply(&peer_address, more, &mut cx, target)?)
     }
 
     /// Notes that `graph_id` changed and sends what is due, pushes to
@@ -282,31 +311,48 @@ where
                 }
                 continue;
             }
-            let reply = match request(*outbound.peer(), &self.return_address, message) {
-                Ok(reply) => reply,
+            let token = outbound.into_token();
+            let peer = *token.peer();
+            let mut stream = match request(peer, &self.return_address, message) {
+                Ok(stream) => stream,
                 Err(err) => {
-                    error!(cause = ?err, peer = %outbound.peer(), "request error");
-                    self.poller.fail(outbound.into_token(), Instant::now());
+                    error!(cause = ?err, %peer, "request error");
+                    self.poller.fail(token, Instant::now());
                     first_err.get_or_insert(err);
                     continue;
                 }
             };
-            let peer = *outbound.peer();
-            match self
-                .poller
-                .handle_reply(outbound.into_token(), &reply, Instant::now(), &mut cx)
-            {
-                Ok(Inbound::Committed { count }) => {
-                    driven.committed = driven
-                        .committed
-                        .checked_add(count)
-                        .assume("must not overflow")?;
+            // A poll is answered with replies until the syncer has its
+            // last; anything else with one.
+            loop {
+                let reply = match read_reply(&mut stream, peer) {
+                    Ok(reply) => reply,
+                    Err(err) => {
+                        error!(cause = ?err, %peer, "request error");
+                        self.poller.fail(token, Instant::now());
+                        first_err.get_or_insert(err);
+                        break;
+                    }
+                };
+                match self
+                    .poller
+                    .handle_reply(token.clone(), &reply, Instant::now(), &mut cx)
+                {
+                    Ok(Inbound::Committed { count }) => {
+                        driven.committed = driven
+                            .committed
+                            .checked_add(count)
+                            .assume("must not overflow")?;
+                    }
+                    Ok(Inbound::Refused) => driven.refused = true,
+                    Ok(_) => {}
+                    Err(err) => {
+                        error!(cause = ?err, %peer, "reply error");
+                        first_err.get_or_insert(err.into());
+                    }
                 }
-                Ok(Inbound::Refused) => driven.refused = true,
-                Ok(_) => {}
-                Err(err) => {
-                    error!(cause = ?err, %peer, "reply error");
-                    first_err.get_or_insert(err.into());
+                if !self.poller.awaits_reply(&token) {
+                    break;
                 }
             }
         }
@@ -366,18 +412,22 @@ fn send(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<()> {
     write_frame(&mut stream, &[return_address, message])
 }
 
-/// How long [`request`] waits for a reply. The push thread makes requests
-/// while holding the syncer's lock, so two peers waiting on each other
-/// give up rather than deadlock.
+/// How long a request waits for each reply. The push thread makes
+/// requests while holding the syncer's lock, so two peers waiting on each
+/// other give up rather than deadlock.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Sends `message` to `peer` and returns its reply.
-fn request(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<Vec<u8>> {
+/// Sends `message` to `peer` and returns the connection its replies
+/// arrive on.
+fn request(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(peer)?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
     write_frame(&mut stream, &[return_address, message])?;
-    match read_frame(&mut stream, MAX_SYNC_MESSAGE_SIZE)? {
-        Some(reply) => Ok(reply),
-        None => bail!("{peer} closed the connection without replying"),
-    }
+    Ok(stream)
+}
+
+/// Reads the next reply from `peer` on `stream`.
+fn read_reply(stream: &mut TcpStream, peer: SocketAddr) -> Result<Vec<u8>> {
+    read_frame(stream, MAX_SYNC_MESSAGE_SIZE)?
+        .ok_or_else(|| anyhow!("{peer} closed the connection before its last reply"))
 }

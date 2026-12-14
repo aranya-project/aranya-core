@@ -16,15 +16,18 @@ use crate::{
 #[error("out of syncer slots")]
 pub struct OutOfSlots;
 
-/// A poll request awaiting its reply.
+/// A poll request awaiting its replies.
 #[derive(Debug)]
 pub(crate) struct Inflight<T> {
-    /// Decodes the reply.
+    /// Decodes the replies.
     pub(crate) requester: SyncRequester,
-    /// Matches the reply's [`Token`](super::Token) to this request.
+    /// Matches each reply's [`Token`](super::Token) to this request.
     pub(crate) seq: u32,
-    /// When the request counts as failed; `None` if never.
+    /// When the request counts as failed if no further reply has come;
+    /// `None` if never.
     pub(crate) timeout_at: Option<T>,
+    /// Commands the replies so far added to the graph.
+    pub(crate) added: usize,
 }
 
 /// A peer that subscribed to our hellos.

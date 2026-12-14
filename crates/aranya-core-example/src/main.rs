@@ -221,7 +221,7 @@ fn sync_graphs(
         },
         &mut request,
     )? {
-        let Inbound::Reply { len } = source_syncer.handle_incoming(
+        let mut inbound = source_syncer.handle_incoming(
             "dest",
             &request[..outbound.len()],
             Instant::now(),
@@ -233,22 +233,41 @@ fn sync_graphs(
                 make_spill,
             },
             &mut reply,
-        )?
-        else {
-            anyhow::bail!("poll was not answered");
-        };
-        dest_syncer.handle_reply(
-            outbound.into_token(),
-            &reply[..len],
-            Instant::now(),
-            &mut SyncContext {
-                client: dest,
-                sink,
-                buffers: &mut rt_buffers,
-                rng: &Rng,
-                make_spill,
-            },
         )?;
+        let token = outbound.into_token();
+        // The source answers with replies until it has sent its last.
+        loop {
+            let Inbound::Reply { len, more } = inbound else {
+                anyhow::bail!("poll was not answered");
+            };
+            dest_syncer.handle_reply(
+                token.clone(),
+                &reply[..len],
+                Instant::now(),
+                &mut SyncContext {
+                    client: dest,
+                    sink,
+                    buffers: &mut rt_buffers,
+                    rng: &Rng,
+                    make_spill,
+                },
+            )?;
+            let Some(more) = more else {
+                break;
+            };
+            inbound = source_syncer.next_reply(
+                &"dest",
+                more,
+                &mut SyncContext {
+                    client: source,
+                    sink,
+                    buffers: &mut rt_buffers,
+                    rng: &Rng,
+                    make_spill,
+                },
+                &mut reply,
+            )?;
+        }
     }
 
     Ok(())

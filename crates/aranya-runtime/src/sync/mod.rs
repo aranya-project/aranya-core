@@ -24,14 +24,15 @@ mod sample;
 mod syncer;
 pub(crate) mod wire;
 
-pub(crate) use requester::SyncRequestMessage;
 pub use requester::SyncRequester;
+pub(crate) use requester::{SessionEnd, SyncRequestMessage};
 use responder::SyncResponseMessage;
 pub use responder::{PeerCache, SyncResponder};
 pub use syncer::{
-    FixedSlots, HeapSlots, HelloConfig, IgnoreReason, Inbound, Limits, LimitsBuilder, OutOfSlots,
-    Outbound, OutboundKind, PeerConfig, PushConfig, SyncContext, SyncInstant, SyncSlot, SyncSlots,
-    Syncer, SyncerError, Ticks, Token,
+    FixedReplySessions, FixedSlots, HeapReplySessions, HeapSlots, HelloConfig, IgnoreReason,
+    Inbound, Limits, LimitsBuilder, MoreReplies, OutOfSlots, Outbound, OutboundKind, PeerConfig,
+    PushConfig, ReplySession, ReplySessions, SyncContext, SyncInstant, SyncSlot, SyncSlots, Syncer,
+    SyncerError, Ticks, Token,
 };
 use wire::{SubscribeResult, SyncHelloType, SyncType};
 

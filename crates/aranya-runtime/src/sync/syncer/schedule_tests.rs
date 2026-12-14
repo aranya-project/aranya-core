@@ -49,6 +49,7 @@ fn inflight(graph_id: GraphId, seq: u32, timeout_at: Ticks) -> Inflight<Ticks> {
         requester: SyncRequester::new(graph_id, Rng),
         seq,
         timeout_at,
+        added: 0,
     }
 }
 

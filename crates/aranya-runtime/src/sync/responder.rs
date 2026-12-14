@@ -240,6 +240,7 @@ enum SyncResponderState {
     Stopped,
 }
 
+#[derive(Debug)]
 pub struct SyncResponder {
     session_id: Option<u128>,
     graph_id: Option<GraphId>,
@@ -385,6 +386,12 @@ impl SyncResponder {
         };
 
         Ok(length)
+    }
+
+    /// Writes an `EndSession` for `session_id`, refusing a poll we cannot
+    /// answer.
+    pub(crate) fn refuse(session_id: u128, target: &mut [u8]) -> Result<usize, SyncError> {
+        Self::write(target, SyncResponseMessage::EndSession { session_id })
     }
 
     /// Receive a sync poll. Updates the responder's state for later polling.

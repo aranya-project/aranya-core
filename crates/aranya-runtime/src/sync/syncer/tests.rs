@@ -21,7 +21,7 @@ use crate::{
 type Peer = &'static str;
 type Client = ClientState<TestPolicyStore, MemStorageProvider>;
 type Segment = <MemStorageProvider as StorageProvider>::Segment;
-type Machine<S = HeapSlots<Peer, Ticks>> = Syncer<Peer, Ticks, S>;
+type Machine<S = HeapSlots<Peer, Ticks>, P = HeapReplySessions<Peer>> = Syncer<Peer, Ticks, S, P>;
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -36,12 +36,15 @@ fn spill() -> Result<MemSpill, StorageError> {
 }
 
 /// One participant: storage, syncer, and a log of what it sent and got.
-struct Node<S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>> {
+struct Node<
+    S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>,
+    P: ReplySessions<Peer = Peer> = HeapReplySessions<Peer>,
+> {
     name: Peer,
     client: Client,
     sink: TestSink,
     buffers: RuntimeBuffers<Segment>,
-    syncer: Machine<S>,
+    syncer: Machine<S, P>,
     out: Vec<u8>,
     /// Every outbound this node emitted: (kind, destination).
     sent: Vec<(OutboundKind, Peer)>,
@@ -51,8 +54,8 @@ struct Node<S: SyncSlots<Peer = Peer, Instant = Ticks> = HeapSlots<Peer, Ticks>>
     pushed: Vec<CmdId>,
 }
 
-impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
-    fn with_syncer(name: Peer, syncer: Machine<S>) -> Self {
+impl<S: SyncSlots<Peer = Peer, Instant = Ticks>, P: ReplySessions<Peer = Peer>> Node<S, P> {
+    fn with_syncer(name: Peer, syncer: Machine<S, P>) -> Self {
         let mut sink = TestSink::new();
         sink.ignore_expectations(true);
         Self {
@@ -119,6 +122,34 @@ impl<S: SyncSlots<Peer = Peer, Instant = Ticks>> Node<S> {
             .handle_incoming(peer, data, now, &mut cx, &mut self.out)?;
         self.got.push(inbound);
         Ok(inbound)
+    }
+
+    fn next_reply(&mut self, peer: Peer, more: MoreReplies) -> Result<Inbound, SyncerError> {
+        let rng = Rng;
+        let mut cx = SyncContext {
+            client: &mut self.client,
+            sink: &mut self.sink,
+            buffers: &mut self.buffers,
+            rng: &rng,
+            make_spill: spill,
+        };
+        let inbound = self
+            .syncer
+            .next_reply(&peer, more, &mut cx, &mut self.out)?;
+        self.got.push(inbound);
+        Ok(inbound)
+    }
+
+    /// Applies `frames`, the replies to `token`'s message, while the
+    /// syncer awaits them.
+    fn handle_replies(&mut self, token: &Token<Peer>, frames: &[Vec<u8>], now: Ticks) {
+        for frame in frames {
+            if !self.syncer.awaits_reply(token) && token.kind() == OutboundKind::PollRequest {
+                break;
+            }
+            self.handle_reply(token.clone(), frame, now)
+                .expect("handle_reply");
+        }
     }
 
     fn handle_reply(
@@ -208,15 +239,26 @@ impl Net {
         &mut self.nodes[i]
     }
 
-    /// Delivers `bytes` from `src` to `dst` and returns the reply bytes.
-    fn deliver(&mut self, src: Peer, dst: Peer, bytes: &[u8], now: Ticks) -> Vec<u8> {
+    /// Delivers `bytes` from `src` to `dst` and returns every reply frame
+    /// it sends back; a message without a reply gets one empty frame.
+    fn deliver(&mut self, src: Peer, dst: Peer, bytes: &[u8], now: Ticks) -> Vec<Vec<u8>> {
         let j = self.idx(dst);
-        match self.nodes[j]
+        let mut inbound = self.nodes[j]
             .handle_incoming(src, bytes, now)
-            .expect("handle_incoming")
-        {
-            Inbound::Reply { len } => self.nodes[j].out[..len].to_vec(),
-            _ => Vec::new(),
+            .expect("handle_incoming");
+        let mut frames = Vec::new();
+        loop {
+            let Inbound::Reply { len, more } = inbound else {
+                if frames.is_empty() {
+                    frames.push(Vec::new());
+                }
+                return frames;
+            };
+            frames.push(self.nodes[j].out[..len].to_vec());
+            let Some(more) = more else {
+                return frames;
+            };
+            inbound = self.nodes[j].next_reply(src, more).expect("next_reply");
         }
     }
 
@@ -239,13 +281,11 @@ impl Net {
                         continue;
                     }
                     let bytes = self.nodes[i].out[..ob.len()].to_vec();
-                    let reply = self.deliver(src, dst, &bytes, now);
+                    let frames = self.deliver(src, dst, &bytes, now);
                     if !ob.expects_reply() {
                         continue;
                     }
-                    self.nodes[i]
-                        .handle_reply(ob.token(), &reply, now)
-                        .expect("handle_reply");
+                    self.nodes[i].handle_replies(&ob.token(), &frames, now);
                 }
             }
             if !progressed {
@@ -317,7 +357,7 @@ fn poll_of_a_peer_without_the_graph_is_handled() {
         .unwrap();
     net.settle(at(0));
     assert_eq!(net.node("a").got, [Inbound::Handled]);
-    assert_eq!(net.node("b").got, [Inbound::Reply { len: 0 }]);
+    assert_eq!(net.node("b").got, [Inbound::Reply { len: 0, more: None }]);
 }
 
 #[test]
@@ -383,10 +423,9 @@ fn polls_to_different_peers_overlap() {
     assert_ne!(second.peer(), first.peer());
     // Replies may come back in either order.
     let bytes = b.out[..second.len()].to_vec();
-    let reply = net.deliver("b", second.peer(), &bytes, at(0));
+    let frames = net.deliver("b", second.peer(), &bytes, at(0));
     net.node("b")
-        .handle_reply(second.token(), &reply, at(0))
-        .unwrap();
+        .handle_replies(&second.token(), &frames, at(0));
     net.node("b").syncer.fail(first.token(), at(0));
     assert_eq!(net.node("b").syncer.next_deadline(), Some(at(1)));
 }
@@ -495,7 +534,7 @@ fn polls_for_a_graph_we_lack_keep_no_state() {
         .add_peer("b", g, PeerConfig::immediate(), at(0))
         .unwrap();
     net.settle(at(0));
-    assert_eq!(net.node("b").got, [Inbound::Reply { len: 0 }]);
+    assert_eq!(net.node("b").got, [Inbound::Reply { len: 0, more: None }]);
     assert_eq!(net.node("b").syncer.schedule.slot_count(), 0);
 }
 
@@ -503,7 +542,8 @@ fn polls_for_a_graph_we_lack_keep_no_state() {
 fn full_slots_still_answer_polls() {
     type One = FixedSlots<Peer, Ticks, 1>;
     let mut net = Net::new(&["b"]);
-    let mut a: Node<One> = Node::with_syncer("a", Syncer::new_in(One::new()));
+    let mut a: Node<One> =
+        Node::with_syncer("a", Syncer::new_in(One::new(), HeapReplySessions::new()));
     let g = a.new_graph();
     a.action(g, 1);
     // "a" spends its only slot on polling "c".
@@ -516,13 +556,20 @@ fn full_slots_still_answer_polls() {
         .unwrap();
     let ob = b.next_outbound(at(0)).unwrap().expect("poll");
     let request = b.out[..ob.len()].to_vec();
-    let Inbound::Reply { len } = a.handle_incoming("b", &request, at(0)).unwrap() else {
-        panic!("poll not answered");
-    };
-    let reply = a.out[..len].to_vec();
-    net.node("b")
-        .handle_reply(ob.token(), &reply, at(0))
-        .unwrap();
+    let mut inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    loop {
+        let Inbound::Reply { len, more } = inbound else {
+            panic!("poll not answered");
+        };
+        let reply = a.out[..len].to_vec();
+        net.node("b")
+            .handle_reply(ob.token(), &reply, at(0))
+            .unwrap();
+        let Some(more) = more else {
+            break;
+        };
+        inbound = a.next_reply("b", more).unwrap();
+    }
     assert_eq!(net.node("b").head(g), a.head(g));
 }
 
@@ -543,10 +590,11 @@ fn claiming_more_without_progress_ends_the_catch_up() {
     let head = net.node("a").head(g).expect("head");
     let b = net.node("b");
     b.syncer.sync_now(&"a", g, at(0)).unwrap();
-    // "a" answers with only a sample: it claims more but sends nothing.
+    // "a" answers with only a sample, then says it stopped at the budget:
+    // it claims more but sends nothing.
     let mut first = true;
     while let Some(ob) = b.next_outbound(at(0)).unwrap() {
-        assert!(first, "polled again after a reply that added nothing");
+        assert!(first, "polled again after a session that added nothing");
         first = false;
         let Ok(SyncIncoming::Poll(poll)) = SyncIncoming::decode(&b.out[..ob.len()]) else {
             panic!("not a poll");
@@ -558,6 +606,17 @@ fn claiming_more_without_progress_ends_the_catch_up() {
             response_index: 0,
             commands: heapless::Vec::new(),
             sample,
+        };
+        let mut reply = [0u8; MAX_SYNC_MESSAGE_SIZE];
+        let len = postcard::to_slice(&message, &mut reply).unwrap().len();
+        assert_eq!(
+            b.handle_reply(ob.token(), &reply[..len], at(0)).unwrap(),
+            Inbound::Handled
+        );
+        let message = crate::sync::SyncResponseMessage::SyncEnd {
+            session_id: poll.session_id(),
+            max_index: 1,
+            remaining: true,
         };
         let mut reply = [0u8; MAX_SYNC_MESSAGE_SIZE];
         let len = postcard::to_slice(&message, &mut reply).unwrap().len();
@@ -592,7 +651,8 @@ fn fixed_slots_drive_the_machine() {
     type Fixed = FixedSlots<Peer, Ticks, 2>;
     let mut net = Net::new(&["a", "c"]);
     let g = seeded(&mut net, "a", 3);
-    let mut b: Node<Fixed> = Node::with_syncer("b", Syncer::new_in(Fixed::new()));
+    let mut b: Node<Fixed> =
+        Node::with_syncer("b", Syncer::new_in(Fixed::new(), HeapReplySessions::new()));
     b.syncer
         .add_peer("a", g, PeerConfig::immediate(), at(0))
         .unwrap();
@@ -607,8 +667,8 @@ fn fixed_slots_drive_the_machine() {
     // Drive "b" by hand against the network.
     while let Some(ob) = b.next_outbound(at(0)).unwrap() {
         let bytes = b.out[..ob.len()].to_vec();
-        let reply = net.deliver("b", ob.peer(), &bytes, at(0));
-        b.handle_reply(ob.token(), &reply, at(0)).unwrap();
+        let frames = net.deliver("b", ob.peer(), &bytes, at(0));
+        b.handle_replies(&ob.token(), &frames, at(0));
     }
     assert_eq!(b.head(g), net.node("a").head(g));
 }
@@ -1178,7 +1238,7 @@ fn push_subscribe_for_a_graph_we_lack_keeps_no_state() {
     let g = GraphId::from_bytes([7; 32]);
     push_subscribe(&mut net, "b", "a", g, push_cfg(), at(0));
     net.settle(at(0));
-    assert_eq!(net.node("a").got, [Inbound::Reply { len: 0 }]);
+    assert_eq!(net.node("a").got, [Inbound::Reply { len: 0, more: None }]);
     assert!(
         net.node("b")
             .got
@@ -1303,4 +1363,149 @@ fn pushed_commands_are_pushed_on_to_our_subscribers() {
     net.node("a").syncer.notify_local_change(g, at(2));
     net.settle(at(2));
     net.assert_same_head(g, "a", "c");
+}
+
+/// `requester` sends `responder` the poll due now and returns it with its
+/// bytes.
+fn send_poll<S, P>(requester: &mut Node<S, P>, now: Ticks) -> (Outbound<Peer>, Vec<u8>)
+where
+    S: SyncSlots<Peer = Peer, Instant = Ticks>,
+    P: ReplySessions<Peer = Peer>,
+{
+    let ob = requester
+        .next_outbound(now)
+        .unwrap()
+        .expect("a poll is due");
+    assert_eq!(ob.kind(), OutboundKind::PollRequest);
+    let bytes = requester.out[..ob.len()].to_vec();
+    (ob, bytes)
+}
+
+/// The reply in `out` and whether more follow it.
+fn reply_of<S, P>(node: &Node<S, P>, inbound: Inbound) -> (Vec<u8>, Option<MoreReplies>)
+where
+    S: SyncSlots<Peer = Peer, Instant = Ticks>,
+    P: ReplySessions<Peer = Peer>,
+{
+    let Inbound::Reply { len, more } = inbound else {
+        panic!("expected a reply, got {inbound:?}");
+    };
+    (node.out[..len].to_vec(), more)
+}
+
+#[test]
+fn poll_answer_streams_to_the_end() {
+    let mut a = Node::new("a");
+    let g = a.new_graph();
+    a.action(g, 1);
+    a.action(g, 2);
+    let mut b = Node::new("b");
+    b.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (ob, request) = send_poll(&mut b, at(0));
+
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let (reply, more) = reply_of(&a, inbound);
+    let more = more.expect("a SyncEnd follows the commands");
+    assert_eq!(
+        b.handle_reply(ob.token(), &reply, at(5)).unwrap(),
+        Inbound::Committed { count: 3 }
+    );
+    assert!(b.syncer.awaits_reply(&ob.token()));
+    // The reply timeout restarts with each reply.
+    assert_eq!(b.syncer.next_deadline(), Some(at(35)));
+
+    let inbound = a.next_reply("b", more).unwrap();
+    let (end, more_after_end) = reply_of(&a, inbound);
+    assert!(more_after_end.is_none());
+    assert_eq!(
+        b.handle_reply(ob.token(), &end, at(5)).unwrap(),
+        Inbound::Handled
+    );
+    assert!(!b.syncer.awaits_reply(&ob.token()));
+    assert_eq!(b.head(g), a.head(g));
+    // The answer is over.
+    assert_eq!(
+        a.next_reply("b", more).unwrap(),
+        Inbound::Ignored(IgnoreReason::StaleToken)
+    );
+}
+
+#[test]
+fn later_poll_replaces_answer_in_progress() {
+    let mut a = Node::new("a");
+    let g = a.new_graph();
+    a.action(g, 1);
+    let mut b = Node::new("b");
+    b.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (first, request) = send_poll(&mut b, at(0));
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let (_, first_more) = reply_of(&a, inbound);
+    let first_more = first_more.expect("more follow");
+
+    // "b" gives up on the first poll and asks again.
+    b.syncer.fail(first.token(), at(0));
+    b.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (_, request) = send_poll(&mut b, at(0));
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let (_, second_more) = reply_of(&a, inbound);
+    let second_more = second_more.expect("more follow");
+
+    assert_eq!(
+        a.next_reply("b", first_more).unwrap(),
+        Inbound::Ignored(IgnoreReason::StaleToken)
+    );
+    assert!(matches!(
+        a.next_reply("b", second_more).unwrap(),
+        Inbound::Reply { more: None, .. }
+    ));
+}
+
+#[test]
+fn full_reply_sessions_refuse_polls() {
+    type OneReply = FixedReplySessions<Peer, 1>;
+    let mut a: Node<HeapSlots<Peer, Ticks>, OneReply> =
+        Node::with_syncer("a", Syncer::new_in(HeapSlots::new(), OneReply::new()));
+    let g = a.new_graph();
+    a.action(g, 1);
+
+    // "c" holds the only reply session.
+    let mut c = Node::new("c");
+    c.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (_, request) = send_poll(&mut c, at(0));
+    let inbound = a.handle_incoming("c", &request, at(0)).unwrap();
+    assert!(reply_of(&a, inbound).1.is_some());
+
+    let mut b = Node::new("b");
+    b.syncer
+        .add_peer("a", g, PeerConfig::periodic(secs(60)), at(0))
+        .unwrap();
+    let (ob, request) = send_poll(&mut b, at(0));
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let (refusal, more) = reply_of(&a, inbound);
+    assert!(more.is_none());
+    assert_eq!(
+        b.handle_reply(ob.token(), &refusal, at(0)).unwrap(),
+        Inbound::Handled
+    );
+    // The refusal fails the poll, which backs off.
+    assert!(!b.syncer.awaits_reply(&ob.token()));
+    assert_eq!(b.syncer.next_deadline(), Some(at(1)));
+    assert!(b.head(g).is_none());
+}
+
+#[test]
+fn removing_a_peer_ends_its_answer() {
+    let mut a = Node::new("a");
+    let g = a.new_graph();
+    a.action(g, 1);
+    let mut b = Node::new("b");
+    b.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (_, request) = send_poll(&mut b, at(0));
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let more = reply_of(&a, inbound).1.expect("more follow");
+    a.syncer.remove_peer(&"b", g);
+    assert_eq!(
+        a.next_reply("b", more).unwrap(),
+        Inbound::Ignored(IgnoreReason::StaleToken)
+    );
 }
