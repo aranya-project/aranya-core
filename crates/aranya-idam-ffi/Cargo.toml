@@ -21,7 +21,7 @@ default = []
 std = [
 	"aranya-crypto/std",
 	"aranya-policy-vm/std",
-	"postcard/use-std",
+	"postcard/std",
 	"thiserror/std",
 ]
 

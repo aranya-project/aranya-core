@@ -21,7 +21,7 @@ std = [
 	"aranya-crypto/std",
 	"aranya-fast-channels/std",
 	"aranya-policy-vm/std",
-	"postcard/use-std",
+	"postcard/std",
 	"serde/std",
 	"spin/std",
 	"thiserror/std",

@@ -65,7 +65,7 @@ impl BasicClientFactory {
 
     fn key(&self) -> Vec<u8> {
         let key = self.seal_ctx.key.public().expect("can get verifying key");
-        postcard::to_allocvec(&key).expect("can serialize verifying key")
+        postcard::to_vec(&key).expect("can serialize verifying key")
     }
 }
 
@@ -317,10 +317,9 @@ fn should_create_client_with_ffi_and_add_commands() {
 
     // Pull off the public identity key.
     let client_ident_pk =
-        postcard::to_allocvec(&client_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&client_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key.
-    let client_sign_pk =
-        postcard::to_allocvec(&client_public_keys.sign_pk).expect("should get sign pk");
+    let client_sign_pk = postcard::to_vec(&client_public_keys.sign_pk).expect("should get sign pk");
 
     let nonce = 1;
     // Create a graph for client A. The init command in the ffi policy
@@ -495,10 +494,10 @@ fn should_sync_ffi_clients() {
 
     // Pull off the public identity key of our first client.
     let client_one_ident_pk =
-        postcard::to_allocvec(&client_one_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&client_one_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key of our first client.
     let client_one_sign_pk =
-        postcard::to_allocvec(&client_one_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_one_public_keys.sign_pk).expect("should get sign pk");
 
     let nonce = 1;
     // Create a graph for client A. The init command in the ffi policy
@@ -548,10 +547,10 @@ fn should_sync_ffi_clients() {
 
     // Pull off the public identity key of our second client.
     let client_two_ident_pk =
-        postcard::to_allocvec(&client_two_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&client_two_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key of our second client.
     let client_two_sign_pk =
-        postcard::to_allocvec(&client_two_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_two_public_keys.sign_pk).expect("should get sign pk");
 
     // Sync client B with client A (A -> B). Syncs are unidirectional, client
     // B will receive all the new commands it doesn't yet know about from client
@@ -859,10 +858,10 @@ fn should_allow_multiple_instances_of_model_with_ffi() {
 
     // Pull off the public identity key.
     let model_one_ident_pk =
-        postcard::to_allocvec(&model_one_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&model_one_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key.
     let model_one_sign_pk =
-        postcard::to_allocvec(&model_one_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&model_one_public_keys.sign_pk).expect("should get sign pk");
 
     let nonce = 1;
     // Create a graph for client A. The init command in the ffi policy
@@ -904,10 +903,10 @@ fn should_allow_multiple_instances_of_model_with_ffi() {
 
     // Pull off the public identity key.
     let model_two_ident_pk =
-        postcard::to_allocvec(&model_two_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&model_two_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key.
     let model_two_sign_pk =
-        postcard::to_allocvec(&model_two_public_keys.sign_pk).expect("should get sign_pk");
+        postcard::to_vec(&model_two_public_keys.sign_pk).expect("should get sign_pk");
 
     let nonce = 1;
     // Create a graph on the second model client
@@ -1050,10 +1049,9 @@ fn should_send_and_receive_session_data_with_ffi_clients() {
 
     // Pull off the public identity key.
     let client_ident_pk =
-        postcard::to_allocvec(&client_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&client_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key.
-    let client_sign_pk =
-        postcard::to_allocvec(&client_public_keys.sign_pk).expect("should get sign pk");
+    let client_sign_pk = postcard::to_vec(&client_public_keys.sign_pk).expect("should get sign pk");
 
     // Initialize the graph on client A
     let nonce = 1;
@@ -1081,9 +1079,8 @@ fn should_send_and_receive_session_data_with_ffi_clients() {
         .expect("could not get public keys");
 
     let client_ident_pk =
-        postcard::to_allocvec(&client_public_keys.ident_pk).expect("should get ident pk");
-    let client_sign_pk =
-        postcard::to_allocvec(&client_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_public_keys.ident_pk).expect("should get ident pk");
+    let client_sign_pk = postcard::to_vec(&client_public_keys.sign_pk).expect("should get sign pk");
 
     test_model
         .sync(Graph::X, Device::A, Device::B)
@@ -1175,9 +1172,8 @@ fn test_session_bound_to_graph() {
         .expect("could not get public keys");
 
     let client_ident_pk =
-        postcard::to_allocvec(&client_public_keys.ident_pk).expect("should get ident pk");
-    let client_sign_pk =
-        postcard::to_allocvec(&client_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_public_keys.ident_pk).expect("should get ident pk");
+    let client_sign_pk = postcard::to_vec(&client_public_keys.sign_pk).expect("should get sign pk");
 
     // Setup graph X.
     let nonce = 1;
@@ -1545,9 +1541,8 @@ fn should_create_clients_with_args() {
         .expect("Should create a client");
 
     // Pull off the public signing and identity key.
-    let client_sign_pk = postcard::to_allocvec(&public_keys.sign_pk).expect("should get sign pk");
-    let client_ident_pk =
-        postcard::to_allocvec(&public_keys.ident_pk).expect("should get ident pk");
+    let client_sign_pk = postcard::to_vec(&public_keys.sign_pk).expect("should get sign pk");
+    let client_ident_pk = postcard::to_vec(&public_keys.ident_pk).expect("should get ident pk");
 
     let nonce = 1;
     // Create a graph for client A. The init command in the ffi policy
@@ -1797,7 +1792,7 @@ fn should_allow_remove_graph() {
 
     // Pull off the public signing key of our first client.
     let client_one_sign_pk =
-        postcard::to_allocvec(&client_one_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_one_public_keys.sign_pk).expect("should get sign pk");
 
     // Attempt to remove graph from storage that does not exist.
     test_model
@@ -1834,10 +1829,10 @@ fn should_allow_remove_graph() {
 
     // Pull off the public identity key of our second client.
     let client_two_ident_pk =
-        postcard::to_allocvec(&client_two_public_keys.ident_pk).expect("should get ident pk");
+        postcard::to_vec(&client_two_public_keys.ident_pk).expect("should get ident pk");
     // Pull off the public signing key of our second client.
     let client_two_sign_pk =
-        postcard::to_allocvec(&client_two_public_keys.sign_pk).expect("should get sign pk");
+        postcard::to_vec(&client_two_public_keys.sign_pk).expect("should get sign pk");
 
     // Sync client B with client A (A -> B). Syncs are unidirectional, client
     // B will receive all the new commands it doesn't yet know about from client

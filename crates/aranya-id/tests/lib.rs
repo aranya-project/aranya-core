@@ -18,7 +18,7 @@ fn json_roundtrip() {
 #[test]
 fn postcard_roundtrip() {
     let id = make_id();
-    let ser = postcard::to_allocvec(&id).unwrap();
+    let ser = postcard::to_vec(&id).unwrap();
     assert_eq!(32, ser[0]); // Length
     assert_eq!(id.as_bytes(), &ser[1..]);
     let got: MyId = postcard::from_bytes(&ser).unwrap();

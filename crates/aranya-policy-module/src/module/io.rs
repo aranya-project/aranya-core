@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::convert::Infallible;
 
 use sha2::{
     Digest as _, Sha256,
@@ -17,9 +18,12 @@ pub enum ModuleIoError {
     /// Invalid version in header
     #[error("invalid version")]
     InvalidVersion,
-    /// Postcard deserialization produced an error
-    #[error("postcard")]
-    Postcard(#[from] postcard::Error),
+    /// Serialization failed
+    #[error("serialization failed")]
+    Serialize(#[from] postcard::SerializerError<Infallible, Infallible>),
+    /// Deserialization failed
+    #[error("deserialization failed")]
+    Deserialize(#[from] postcard::DeserializerError<postcard::UnexpectedEnd, Infallible>),
     /// zstd compression
     #[error("compression")]
     Compression,
@@ -105,8 +109,8 @@ impl Module {
     /// Write a module to a vec.
     pub fn write_to_vec(&self) -> Result<Vec<u8>, ModuleIoError> {
         let module_data = match &self.data {
-            ModuleData::V0(m) => postcard::to_allocvec(&m)?,
-            ModuleData::V1(m) => postcard::to_allocvec(&m)?,
+            ModuleData::V0(m) => postcard::to_vec(&m)?,
+            ModuleData::V1(m) => postcard::to_vec(&m)?,
         };
 
         let mut output = zrip::compress(&module_data, 4)?;
@@ -143,8 +147,8 @@ impl Module {
         }
         let after_header = &mut s[Header::LEN..];
         let module_data = match &self.data {
-            ModuleData::V0(m) => postcard::to_allocvec(&m)?,
-            ModuleData::V1(m) => postcard::to_allocvec(&m)?,
+            ModuleData::V0(m) => postcard::to_vec(&m)?,
+            ModuleData::V1(m) => postcard::to_vec(&m)?,
         };
         let compressed_size = zrip::compress_into(&module_data, after_header, 4)?;
         // It should be exceedingly unlikely we can overflow a `usize` here, so I'm just using
@@ -365,7 +369,7 @@ mod tests {
 
         let data_area = &mut buf[Header::LEN..];
         // just some data that doesn't fit the thing we expect to deserialize
-        let bad_data = postcard::to_allocvec(&[1, 2, 3]).expect("could not serialize slice");
+        let bad_data = postcard::to_vec(&[1, 2, 3]).expect("could not serialize slice");
         let compressed_bad_data = zrip::compress(&bad_data, 4).expect("could not compress");
         data_area[..compressed_bad_data.len()].copy_from_slice(&compressed_bad_data);
         let new_total_size = Header::LEN
@@ -383,11 +387,7 @@ mod tests {
         recompute_checksum(&mut buf[..new_total_size]);
 
         let e = Module::read_from_slice(&buf).expect_err("read_from_slice erroneously succeeded");
-        assert_matches!(
-            e,
-            ModuleIoError::Postcard(_),
-            "got {e:?}, expected ModuleIoError::Postcard(_)"
-        );
+        assert_matches!(e, ModuleIoError::Deserialize(_));
     }
 
     #[test]

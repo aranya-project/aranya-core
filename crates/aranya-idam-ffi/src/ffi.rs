@@ -117,7 +117,7 @@ function generate_group_key() struct StoredGroupKey
         let key_id = group_key.id()?;
         let wrapped = {
             let wrapped = eng.wrap(group_key)?;
-            postcard::to_allocvec(&wrapped)?
+            postcard::to_vec(&wrapped)?
         };
         Ok(StoredGroupKey { key_id, wrapped })
     }
@@ -146,7 +146,7 @@ function seal_group_key(
         let (encap, ciphertext) = pk.seal_group_key(eng, &group_key, group_id)?;
         Ok(SealedGroupKey {
             encap: encap.as_bytes().to_vec(),
-            ciphertext: postcard::to_allocvec(&ciphertext)?,
+            ciphertext: postcard::to_vec(&ciphertext)?,
         })
     }
 
@@ -185,7 +185,7 @@ function open_group_key(
         let key_id = group_key.id()?;
         let wrapped = {
             let wrapped = eng.wrap(group_key)?;
-            postcard::to_allocvec(&wrapped)?
+            postcard::to_vec(&wrapped)?
         };
         Ok(StoredGroupKey { key_id, wrapped })
     }

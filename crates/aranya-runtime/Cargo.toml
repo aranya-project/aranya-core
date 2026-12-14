@@ -87,7 +87,7 @@ std = [
 	"aranya-libc?/std",
 	"aranya-policy-vm/std",
 	"buggy/std",
-	"postcard/use-std",
+	"postcard/std",
 	"rustix?/std",
 	"serde/std",
 	"spin/std",

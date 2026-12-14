@@ -90,14 +90,14 @@ impl Hsm {
         let nonce = Array::<u8, _>::random(Rng);
 
         // Bind the ciphertext to the (alias, context) tuple.
-        let ad = postcard::to_allocvec(&AuthData { alias, context })
+        let ad = postcard::to_vec(&AuthData { alias, context })
             .assume("should be able to encode `AuthData`")?;
 
         self.aead
             .seal(&mut ciphertext, &nonce, key, &ad)
             .assume("`Aes256Gcm::seal` should never fail")?;
 
-        let wrapped = postcard::to_allocvec(&WrappedKey {
+        let wrapped = postcard::to_vec(&WrappedKey {
             nonce,
             ciphertext: &ciphertext,
         })
@@ -117,7 +117,7 @@ impl Hsm {
             postcard::from_bytes(wrapped).map_err(|_| HsmError::Authentication)?;
 
         // The ciphertext is bound to the (alias, context) tuple.
-        let ad = postcard::to_allocvec(&AuthData { alias, context })
+        let ad = postcard::to_vec(&AuthData { alias, context })
             .assume("should be able to encode `AuthData`")?;
 
         // The dst buffer passed to `Aead::open` should be at

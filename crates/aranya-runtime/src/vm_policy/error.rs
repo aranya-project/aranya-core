@@ -9,10 +9,6 @@ use crate::{policy::PolicyError, storage::StorageError};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VmPolicyError {
-    /// An error happened while deserializing a command struct. Stores an interior
-    /// [postcard::Error].
-    #[error("deserialize error: {0}")]
-    Deserialization(#[from] postcard::Error),
     /// An error happened while executing policy. Stores an interior [PolicyError].
     #[error("policy error: {0}")]
     PolicyError(#[from] PolicyError),
