@@ -233,7 +233,8 @@ impl SyncRequester {
         Ok(result)
     }
 
-    /// Receive a sync message. Returns the parsed reply, if it carried one.
+    /// Receive a sync message. Returns the parsed reply, if it carried
+    /// commands; `None` once the session has ended.
     ///
     /// `cache` is this side's peer cache for the responder. A reply to our
     /// request means the responder received any reset it asked for.
@@ -242,18 +243,37 @@ impl SyncRequester {
         data: &'data [u8],
         cache: &mut PeerCache,
     ) -> Result<Option<SyncReply<'data>>, SyncError> {
+        let (reply, ended) = self.receive_message(data, cache)?;
+        Ok(if ended { None } else { reply })
+    }
+
+    /// Like [`receive`](Self::receive), but a `SyncEnd` yields a reply
+    /// without commands that carries the end's sample.
+    pub(crate) fn receive_with_end<'data>(
+        &mut self,
+        data: &'data [u8],
+        cache: &mut PeerCache,
+    ) -> Result<Option<SyncReply<'data>>, SyncError> {
+        Ok(self.receive_message(data, cache)?.0)
+    }
+
+    /// Applies a sync message. Returns its reply, if any, and whether it
+    /// was a `SyncEnd`.
+    fn receive_message<'data>(
+        &mut self,
+        data: &'data [u8],
+        cache: &mut PeerCache,
+    ) -> Result<(Option<SyncReply<'data>>, bool), SyncError> {
         let (message, remaining): (SyncResponseMessage, &'data [u8]) =
             postcard::take_from_bytes(data)?;
 
-        let replied = matches!(
-            message,
-            SyncResponseMessage::SyncResponse { .. } | SyncResponseMessage::SyncEnd { .. }
-        );
+        let ended = matches!(message, SyncResponseMessage::SyncEnd { .. });
+        let replied = ended || matches!(message, SyncResponseMessage::SyncResponse { .. });
         let reply = self.get_sync_commands(message, remaining)?;
         if replied {
             cache.reply_received();
         }
-        Ok(reply)
+        Ok((reply, ended))
     }
 
     /// Apply a push received via [`SyncIncoming::Push`](super::SyncIncoming::Push).
@@ -279,7 +299,6 @@ impl SyncRequester {
             SyncResponseMessage::SyncResponse {
                 response_index,
                 commands,
-                sample,
                 ..
             } => {
                 if !matches!(
@@ -340,13 +359,14 @@ impl SyncRequester {
 
                 Some(SyncReply {
                     commands: result,
-                    sample,
+                    sample: Vec::new(),
                 })
             }
 
             SyncResponseMessage::SyncEnd {
                 max_index,
                 remaining,
+                sample,
                 ..
             } => {
                 if !matches!(
@@ -364,7 +384,10 @@ impl SyncRequester {
                 self.state = SyncRequesterState::PartialSync;
                 self.remaining = remaining;
 
-                None
+                Some(SyncReply {
+                    commands: Vec::new(),
+                    sample,
+                })
             }
 
             SyncResponseMessage::Offer { .. } => {

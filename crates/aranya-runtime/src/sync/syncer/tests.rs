@@ -590,8 +590,8 @@ fn claiming_more_without_progress_ends_the_catch_up() {
     let head = net.node("a").head(g).expect("head");
     let b = net.node("b");
     b.syncer.sync_now(&"a", g, at(0)).unwrap();
-    // "a" answers with only a sample, then says it stopped at the budget:
-    // it claims more but sends nothing.
+    // "a" ends the session at once, saying it stopped at the budget, with
+    // only a sample: it claims more but sends nothing.
     let mut first = true;
     while let Some(ob) = b.next_outbound(at(0)).unwrap() {
         assert!(first, "polled again after a session that added nothing");
@@ -601,22 +601,11 @@ fn claiming_more_without_progress_ends_the_catch_up() {
         };
         let mut sample = heapless::Vec::new();
         sample.push(head).unwrap();
-        let message = crate::sync::SyncResponseMessage::SyncResponse {
-            session_id: poll.session_id(),
-            response_index: 0,
-            commands: heapless::Vec::new(),
-            sample,
-        };
-        let mut reply = [0u8; MAX_SYNC_MESSAGE_SIZE];
-        let len = postcard::to_slice(&message, &mut reply).unwrap().len();
-        assert_eq!(
-            b.handle_reply(ob.token(), &reply[..len], at(0)).unwrap(),
-            Inbound::Handled
-        );
         let message = crate::sync::SyncResponseMessage::SyncEnd {
             session_id: poll.session_id(),
-            max_index: 1,
+            max_index: 0,
             remaining: true,
+            sample,
         };
         let mut reply = [0u8; MAX_SYNC_MESSAGE_SIZE];
         let len = postcard::to_slice(&message, &mut reply).unwrap().len();

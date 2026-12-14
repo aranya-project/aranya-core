@@ -1135,7 +1135,7 @@ where
             // unreachable; a reply with nowhere to record it is stale.
             return Ok(PollReply::default());
         };
-        let Some(reply) = requester.receive(data, cache)? else {
+        let Some(reply) = requester.receive_with_end(data, cache)? else {
             return Ok(PollReply::default());
         };
         let mut added = 0;

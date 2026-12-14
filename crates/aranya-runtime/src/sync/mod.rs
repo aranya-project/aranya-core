@@ -628,7 +628,6 @@ mod tests {
             session_id,
             response_index: 0,
             commands,
-            sample: Vec::new(),
         };
         let mut buf = [0u8; MAX_SYNC_MESSAGE_SIZE];
         let len = postcard::to_slice(&message, &mut buf)
@@ -652,7 +651,6 @@ mod tests {
             session_id,
             response_index: 0,
             commands,
-            sample: Vec::new(),
         };
         let mut buf = [0u8; MAX_SYNC_MESSAGE_SIZE];
         let len = postcard::to_slice(&message, &mut buf)
