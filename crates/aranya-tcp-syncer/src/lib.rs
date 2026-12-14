@@ -2,12 +2,17 @@
 //!
 //! This is a simple and minimal example of syncer implementation. It does not represent best
 //! practice and omits encryption and authorization.
+//!
+//! Each connection carries one message from the peer that opened it,
+//! prefixed with its return address, and then the reply, if the message
+//! expects one. Every message is a frame: its length as a little-endian
+//! `u32`, then its bytes.
 
 #![warn(missing_docs)]
 
 use std::{
-    io::{Read as _, Write as _},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    io::{ErrorKind, Read as _, Write as _},
+    net::{SocketAddr, TcpListener, TcpStream},
     ops::DerefMut as _,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -66,17 +71,17 @@ where
     SP: StorageProvider,
     S: Sink<<PS as PolicyStore>::Effect>,
 {
-    let mut req = Vec::new();
-    stream.read_to_end(&mut req)?;
+    let Some(req) = read_frame(&mut stream, MAX_REQUEST_SIZE)? else {
+        bail!("connection closed before a request");
+    };
     let (peer_address, req) = postcard::take_from_bytes::<SocketAddr>(&req)?;
     let mut buffer = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
-    let len = syncer
+    let reply = syncer
         .lock()
         .expect("poisoned")
         .dispatch(peer_address, req, &mut buffer)?;
-    buffer.truncate(len);
-    if len > 0 {
-        stream.write_all(&buffer)?;
+    if let Some(len) = reply {
+        write_frame(&mut stream, &[&buffer[..len]])?;
     }
     Ok(())
 }
@@ -198,13 +203,14 @@ where
     }
 
     /// Dispatch handles the sync request based on the sync type of the request
-    /// and write the response to target.
+    /// and write the response to target. Returns the reply's length, or
+    /// `None` when the message gets no reply.
     pub fn dispatch(
         &mut self,
         peer_address: SocketAddr,
         data: &[u8],
         target: &mut [u8],
-    ) -> Result<usize> {
+    ) -> Result<Option<usize>> {
         // A subscriber is due a push at once, a committed push may be due to
         // our own subscribers, and a push that could not be applied makes a
         // poll due.
@@ -231,8 +237,8 @@ where
             self.push(graph_id)?;
         }
         Ok(match inbound? {
-            Inbound::Reply { len } => len,
-            _ => 0,
+            Inbound::Reply { len } => Some(len),
+            _ => None,
         })
     }
 
@@ -319,12 +325,45 @@ where
     }
 }
 
+/// The largest request frame: a message and the return address before it.
+const MAX_REQUEST_SIZE: usize = MAX_SYNC_MESSAGE_SIZE + 64;
+
+/// Writes one frame holding `parts` back to back.
+fn write_frame(stream: &mut TcpStream, parts: &[&[u8]]) -> Result<()> {
+    let len = parts
+        .iter()
+        .try_fold(0usize, |len, part| len.checked_add(part.len()))
+        .assume("frame length must not overflow")?;
+    let len = u32::try_from(len)?;
+    stream.write_all(&len.to_le_bytes())?;
+    for part in parts {
+        stream.write_all(part)?;
+    }
+    Ok(())
+}
+
+/// Reads one frame of at most `max` bytes. Returns `None` if the peer
+/// closed the connection before a frame began.
+fn read_frame(stream: &mut TcpStream, max: usize) -> Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match stream.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let len = usize::try_from(u32::from_le_bytes(len))?;
+    if len > max {
+        bail!("frame of {len} bytes exceeds {max}");
+    }
+    let mut frame = vec![0u8; len];
+    stream.read_exact(&mut frame)?;
+    Ok(Some(frame))
+}
+
 /// Sends `message` to `peer` without waiting for a reply.
 fn send(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<()> {
     let mut stream = TcpStream::connect(peer)?;
-    stream.write_all(return_address)?;
-    stream.write_all(message)?;
-    Ok(())
+    write_frame(&mut stream, &[return_address, message])
 }
 
 /// How long [`request`] waits for a reply. The push thread makes requests
@@ -336,10 +375,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 fn request(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<Vec<u8>> {
     let mut stream = TcpStream::connect(peer)?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
-    stream.write_all(return_address)?;
-    stream.write_all(message)?;
-    stream.shutdown(Shutdown::Write)?;
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply)?;
-    Ok(reply)
+    write_frame(&mut stream, &[return_address, message])?;
+    match read_frame(&mut stream, MAX_SYNC_MESSAGE_SIZE)? {
+        Some(reply) => Ok(reply),
+        None => bail!("{peer} closed the connection without replying"),
+    }
 }
