@@ -130,9 +130,8 @@ where
         let policy = self.policy_store.get_policy(policy_id)?;
 
         let mut perspective = self.provider.new_perspective(policy_id);
-        sink.begin();
-        policy
-            .call_action(
+        sink.with(|sink| {
+            policy.call_action(
                 action,
                 &mut perspective,
                 sink,
@@ -141,8 +140,7 @@ where
                     policy: policy_data,
                 },
             )
-            .inspect_err(|_| sink.rollback())?;
-        sink.commit();
+        })?;
 
         let (graph_id, _) = self.provider.new_storage(perspective)?;
 
@@ -327,25 +325,18 @@ where
         // No need to checkpoint the perspective since it is only for this action.
         // Must checkpoint once we add action transactions.
 
-        sink.begin();
-        match policy.call_action(action, &mut perspective, sink, seal_ctx, FlavorCtx::Basic) {
-            Ok(()) => {
-                let segment = storage.write(perspective)?;
-                let new_head = LocatedAddress {
-                    id: segment.head_id(),
-                    segment: segment.index(),
-                    max_cut: segment.longest_max_cut()?,
-                };
-                let fact_cache = segment.facts()?;
-                storage.commit_heads(HeadSet::single(new_head), fact_cache)?;
-                sink.commit();
-                Ok(())
-            }
-            Err(e) => {
-                sink.rollback();
-                Err(e.into())
-            }
-        }
+        sink.with(|sink| {
+            policy.call_action(action, &mut perspective, sink, seal_ctx, FlavorCtx::Basic)?;
+            let segment = storage.write(perspective)?;
+            let new_head = LocatedAddress {
+                id: segment.head_id(),
+                segment: segment.index(),
+                max_cut: segment.longest_max_cut()?,
+            };
+            let fact_cache = segment.facts()?;
+            storage.commit_heads(HeadSet::single(new_head), fact_cache)?;
+            Ok(())
+        })
     }
 }
 

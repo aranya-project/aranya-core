@@ -796,6 +796,14 @@ pub trait Revertable {
 
     /// Revert the perspective to the state it was at when the checkpoint was created.
     fn revert(&mut self, checkpoint: Checkpoint) -> Result<(), StorageError>;
+
+    fn with<R, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, E>) -> Result<R, E> {
+        let checkpoint = self.checkpoint();
+        f(self).inspect_err(|_| {
+            self.revert(checkpoint)
+                .expect("revert must not fail when used properly.");
+        })
+    }
 }
 
 /// A checkpoint used to revert perspectives.

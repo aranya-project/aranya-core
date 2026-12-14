@@ -298,25 +298,18 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         let policy = policy_store.get_policy(policy_id)?;
 
         // Try to run command, or revert if failed.
-        sink.begin();
-        let checkpoint = perspective.checkpoint();
-        let priority = match policy.call_rule(
-            command,
-            perspective,
-            sink,
-            CommandPlacement::OnGraphAtOrigin,
-        ) {
-            Ok(priority) => priority,
-            Err(e) => {
-                perspective.revert(checkpoint)?;
-                sink.rollback();
-                return Err(e.into());
-            }
-        };
-        perspective.add_command(command, priority)?;
-        sink.commit();
-
-        Ok(())
+        sink.with(|sink| {
+            perspective.with(|perspective| {
+                let priority = policy.call_rule(
+                    command,
+                    perspective,
+                    sink,
+                    CommandPlacement::OnGraphAtOrigin,
+                )?;
+                perspective.add_command(command, priority)?;
+                Ok(())
+            })
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -460,26 +453,21 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
 
         // Get an empty perspective and run the init command.
         let mut perspective = provider.new_perspective(policy_id);
-        sink.begin();
-        if let Err(e) = policy.call_rule(
-            command,
-            &mut perspective,
-            sink,
-            CommandPlacement::OnGraphAtOrigin,
-        ) {
-            sink.rollback();
-            // We don't need to revert perspective since we just drop it.
-            return Err(e.into());
-        }
-        // An init's priority is fully determined by its structure.
-        perspective.add_command(command, Priority::Init)?;
+        sink.with(|sink| {
+            policy.call_rule(
+                command,
+                &mut perspective,
+                sink,
+                CommandPlacement::OnGraphAtOrigin,
+            )?;
 
-        let (_, storage) = provider.new_storage(perspective)?;
+            // An init's priority is fully determined by its structure.
+            perspective.add_command(command, Priority::Init)?;
 
-        // Wait to commit until we are absolutely sure we've initialized.
-        sink.commit();
+            let (_, storage) = provider.new_storage(perspective)?;
 
-        Ok(storage)
+            Ok(storage)
+        })
     }
 }
 
@@ -541,63 +529,60 @@ where
 
     let mut braid_perspective = storage.get_fact_perspective(first)?;
 
-    sink.begin();
+    sink.with(|mut sink| {
+        // TODO: LRU and no-alloc.
+        // Note that this will be at most the graph width and we already
+        // hold that many segments in memory during `braiding::braid`.
+        let mut segment_cache = BTreeMap::new();
 
-    // TODO: LRU and no-alloc.
-    // Note that this will be at most the graph width and we already
-    // hold that many segments in memory during `braiding::braid`.
-    let mut segment_cache = BTreeMap::new();
-
-    while let Some(location) = iter.next().transpose()? {
-        // Get the segment from the cache or load it. If `location` is the head of the segment, we
-        // won't need it afterward so we remove it from the cache if present and just hold it in
-        // `temporary_segment` to be used this one time.
-        let temporary_segment;
-        let segment = match segment_cache.entry(location.segment) {
-            Entry::Vacant(e) => {
-                let segment = storage.get_segment(location)?;
-                if location.max_cut == segment.longest_max_cut()? {
-                    temporary_segment = segment;
-                    &temporary_segment
-                } else {
-                    e.insert(segment)
+        while let Some(location) = iter.next().transpose()? {
+            // Get the segment from the cache or load it. If `location` is the head of the segment, we
+            // won't need it afterward so we remove it from the cache if present and just hold it in
+            // `temporary_segment` to be used this one time.
+            let temporary_segment;
+            let segment = match segment_cache.entry(location.segment) {
+                Entry::Vacant(e) => {
+                    let segment = storage.get_segment(location)?;
+                    if location.max_cut == segment.longest_max_cut()? {
+                        temporary_segment = segment;
+                        &temporary_segment
+                    } else {
+                        e.insert(segment)
+                    }
                 }
-            }
-            Entry::Occupied(e) => {
-                if location.max_cut == e.get().longest_max_cut()? {
-                    temporary_segment = e.remove();
-                    &temporary_segment
-                } else {
-                    e.into_mut()
+                Entry::Occupied(e) => {
+                    if location.max_cut == e.get().longest_max_cut()? {
+                        temporary_segment = e.remove();
+                        &temporary_segment
+                    } else {
+                        e.into_mut()
+                    }
                 }
+            };
+
+            let command = segment
+                .get_command(location)
+                .assume("braid only contains existing commands")?;
+
+            let result = policy.call_rule(
+                &command,
+                &mut braid_perspective,
+                &mut sink,
+                CommandPlacement::OnGraphInBraid,
+            );
+
+            // If the command failed in an uncontrolled way, rollback
+            if let Err(e) = result
+                && !matches!(e, PolicyError::Rejected)
+            {
+                return Err(e.into());
             }
-        };
-
-        let command = segment
-            .get_command(location)
-            .assume("braid only contains existing commands")?;
-
-        let result = policy.call_rule(
-            &command,
-            &mut braid_perspective,
-            sink,
-            CommandPlacement::OnGraphInBraid,
-        );
-
-        // If the command failed in an uncontrolled way, rollback
-        if let Err(e) = result
-            && !matches!(e, PolicyError::Rejected)
-        {
-            sink.rollback();
-            return Err(e.into());
         }
-    }
 
-    let braid = storage.write_facts(braid_perspective)?;
+        let braid = storage.write_facts(braid_perspective)?;
 
-    sink.commit();
-
-    Ok((braid, last_common_ancestor))
+        Ok((braid, last_common_ancestor))
+    })
 }
 
 /// Pairwise-merge a head set down to a single head, writing merge segments.

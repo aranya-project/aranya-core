@@ -84,6 +84,13 @@ pub trait Sink<Eff> {
     fn consume(&mut self, effect: Eff);
     fn rollback(&mut self);
     fn commit(&mut self);
+
+    fn with<R, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, E>) -> Result<R, E> {
+        self.begin();
+        f(self)
+            .inspect(|_| self.commit())
+            .inspect_err(|_| self.rollback())
+    }
 }
 
 pub struct NullSink;
