@@ -2,12 +2,14 @@ use std::sync::{Arc, RwLock};
 
 use crate::interface::ShmInterface;
 
+/// Errors produced by [`FakeShm`]
 #[derive(Debug, thiserror::Error)]
 pub enum FakeShmError {
     #[error("Busy")]
     Busy,
 }
 
+/// A fake shared memory implementation
 #[derive(Debug)]
 pub struct FakeShm<T> {
     inner: Arc<RwLock<T>>,
@@ -17,12 +19,14 @@ impl<T> FakeShm<T>
 where
     T: Default,
 {
+    /// Create a new fake SHM with the default value of the inner type
     pub fn new() -> FakeShm<T> {
         FakeShm {
             inner: Arc::new(RwLock::new(T::default())),
         }
     }
 
+    /// Shared access to SHM through an accessor function
     pub fn shm_read<F, V>(&self, accessor: F) -> Result<V, FakeShmError>
     where
         F: FnOnce(&T) -> V,
@@ -31,6 +35,7 @@ where
         Ok(accessor(&data))
     }
 
+    /// Mutable access to SHM through an accessor function
     pub fn shm_write<F>(&self, accessor: F) -> Result<(), FakeShmError>
     where
         F: FnOnce(&mut T) -> Result<(), FakeShmError>,

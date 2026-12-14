@@ -8,6 +8,5 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-fugit = { workspace = true }
 rand = { workspace = true, features = ["thread_rng"] }
 thiserror = { workspace = true }

@@ -11,44 +11,67 @@ use crate::{
     interface::{PolicyInterface, ResourceInterface, ShmInterface},
 };
 
+/// Data stored inside the SHM. Shared by both the policy engine and enforcement engines.
 #[derive(Debug, Default)]
 pub struct ShmData {
+    /// A list of capabilities granted to applications
     pub capabilities: Vec<Capability>,
+    /// The currently valid epochs
     pub epochs: BTreeMap<EpochId, u64>,
 }
 
 impl ShmData {
+    /// Add an epoch to the list of currently valid epochs. Overwrites any existing epoch with the
+    /// same ID. Returns `true` if the epoch already existed; `false` otherwise.
     pub fn add_epoch(&mut self, epoch: &Epoch) -> bool {
         self.epochs.insert(epoch.id, epoch.value).is_some()
     }
+
+    /// Remove an epoch by its ID. Returns `true` if the epoch existed; false otherwise.
+    pub fn remove_epoch(&mut self, epoch_id: EpochId) -> bool {
+        self.epochs.remove(&epoch_id).is_some()
+    }
 }
 
+/// Information stored in the [`EnforcementEngine`] keyed on the application's [`InstanceId`].
 pub struct ApplicationInfo {
+    /// The application's ID
     application_id: Vec<u8>,
 }
 
+/// Errors produced by the [`EnforcementEngine`].
 #[derive(Debug, thiserror::Error)]
 pub enum EnforcementEngineError {
-    #[error("Instance ID does not match a running application")]
+    /// The instance ID does not match a running application
+    #[error("Instance Not Found")]
     ApplicationInstanceNotFound,
+    /// The capability was not found
     #[error("Capability Not Found")]
     CapabilityNotFound,
+    /// An error manipulating a capability
     #[error("Capability")]
     Capability(#[from] CapabilityError),
+    /// Evaluating a caveat failed
     #[error("Caveat Failed on parameter {0}: {1}")]
     CaveatFailed(u8, CaveatFailure),
+    /// An epoch was not found
     #[error("Epoch Not Found")]
     EpochNotFound,
+    /// The epoch was expired
     #[error("Epoch Expired")]
     EpochExpired,
+    /// An error accessing the policy engine
     #[error("Policy Engine")]
     PolicyEngine(#[from] FakePolicyError),
+    /// An error accessing shared memory
     #[error("Shared Memory")]
     ShmError(#[from] FakeShmError),
+    /// An error accessing resources
     #[error("Resources")]
     Resources(#[from] FakeResourceError),
 }
 
+/// The enforcement engine. It controls access through capabilities granted by a policy engine.
 pub struct EnforcementEngine<Shm, Pol, Res> {
     shm: Shm,
     policy_engine: Pol,
@@ -61,6 +84,8 @@ impl<Shm, Pol, Res> EnforcementEngine<Shm, Pol, Res>
 where
     Res: ResourceInterface,
 {
+    /// Create a new enforcement engine with the given shared memory, policy engine, and resource
+    /// interfaces.
     pub fn new(shm: Shm, policy_engine: Pol, resources: Res) -> EnforcementEngine<Shm, Pol, Res> {
         EnforcementEngine {
             shm,
@@ -97,6 +122,7 @@ where
     Pol: PolicyInterface,
     EnforcementEngineError: From<Pol::Error>,
 {
+    /// Requests a capability from the policy engine
     pub fn request_capability(
         &mut self,
         instance_id: InstanceId,
@@ -124,6 +150,8 @@ where
     EnforcementEngineError: From<Shm::Error>,
     EnforcementEngineError: From<Res::Error>,
 {
+    /// Accesses a resource. The capability granting this access is checked, and access is only
+    /// performed if the capability is valid and its caveats pass.
     pub fn access(&mut self, access: &Access) -> Result<Value, EnforcementEngineError> {
         // Retrieve the capability and epoch value from SHM
         let (capability, current_epoch_value) = self.shm.read(|shm| {
@@ -156,7 +184,7 @@ where
             return Err(EnforcementEngineError::EpochExpired);
         }
 
-        for (i, caveat) in capability.caveats.iter().enumerate() {
+        for (i, caveat) in capability.caveats.iter_mut().enumerate() {
             if let Err(e) = caveat.evaluate(&access.parameters) {
                 return Err(EnforcementEngineError::CaveatFailed(i as u8, e));
             }

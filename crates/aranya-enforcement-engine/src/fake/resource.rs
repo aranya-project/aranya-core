@@ -3,6 +3,7 @@ use crate::{
     interface::ResourceInterface,
 };
 
+/// Errors produced by [`FakeResources`]
 #[derive(Debug, thiserror::Error)]
 pub enum FakeResourceError {
     #[error("Bad Resource")]
@@ -11,10 +12,12 @@ pub enum FakeResourceError {
     BadOperation,
 }
 
+/// A fake set of resources
 #[derive(Debug)]
 pub struct FakeResources {}
 
 impl FakeResources {
+    /// Create a new fake resource object
     pub fn new() -> FakeResources {
         Self {}
     }

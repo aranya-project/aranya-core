@@ -13,25 +13,35 @@ use crate::{
 const RESOURCE_ZERO: ResourceId = ResourceId::new(0);
 const OPERATION_ZERO: OperationId = OperationId::new(0);
 
+/// Errors produced by [`FakePolicyEngine`].
 #[derive(Debug, thiserror::Error)]
 pub enum FakePolicyError {
+    /// The capability request was rejected according to policy
     #[error("Capability Request Rejected")]
     CapRequestRejected,
+    /// An error was encountered accessing shared memory
     #[error("SHM")]
     Shm(#[from] FakeShmError),
+    /// An error was encountered manipulating a capability
     #[error("Capability")]
     Capability(#[from] CapabilityError),
+    /// An improbable error has occurred
     #[error("Bug")]
     Bug,
 }
 
+/// A faked policy engine for testing purposes
 pub struct FakePolicyEngine {
+    /// A reference to the [`FakeShm`]
     shm: FakeShm<ShmData>,
+    /// The current policy epoch ID
     current_epoch: EpochId,
+    /// A local random number generator reference
     rng: ThreadRng,
 }
 
 impl FakePolicyEngine {
+    /// Create a new policy engine with a reference to the SHM data
     pub fn new(shm: &FakeShm<ShmData>) -> Self {
         let mut rng = rand::rng();
         // Create a new, random epoch
@@ -86,7 +96,7 @@ impl PolicyInterface for FakePolicyEngine {
 
         // Faked caveat
         cap.add_caveat(Caveat {
-            argument_number: 0,
+            parameter_number: 0,
             operation: CaveatOperation::BitwiseAnd(1),
         })?;
 

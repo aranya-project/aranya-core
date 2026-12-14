@@ -7,6 +7,7 @@ use super::{
     id::{CapabilityId, EpochId, OperationId, ResourceId},
 };
 
+/// An error that can occur when manipulating a [`Capability`]
 #[derive(Debug, thiserror::Error)]
 pub enum CapabilityError {
     /// The caveat cannot be added because it already exists
@@ -17,17 +18,26 @@ pub enum CapabilityError {
     CaveatNotFound,
 }
 
+/// A capability. Describes an allowed access for a specific application to a specific resource and
+/// operation, subject to [`Caveat`]s.
 #[derive(Debug, Clone)]
 pub struct Capability {
+    /// The ID of this capability
     pub id: CapabilityId,
+    /// The application ID of the allowed application
     pub application_id: Vec<u8>,
+    /// The resource ID the application is allowed to access
     pub resource_id: ResourceId,
+    /// The operation that is allowed on the resource
     pub operation_id: OperationId,
+    /// The [`Epoch`] of this capability
     pub epoch: Epoch,
+    /// The caveats that apply to this capability. Caveats are sorted by parameter number.
     pub caveats: Vec<Caveat>,
 }
 
 impl Capability {
+    /// Create a new capability with a random capability ID
     pub fn new<R: Rng>(
         application_id: Vec<u8>,
         resource_id: ResourceId,
@@ -45,40 +55,56 @@ impl Capability {
         }
     }
 
+    /// Add a [`Caveat`] to this capability. If a capability with the same parameter number already
+    /// exists, this fails with [`CapabilityError::CaveatExists`].
     pub fn add_caveat(&mut self, caveat: Caveat) -> Result<(), CapabilityError> {
         if self
             .caveats
             .iter()
-            .any(|c| c.argument_number == caveat.argument_number)
+            .any(|c| c.parameter_number == caveat.parameter_number)
         {
             return Err(CapabilityError::CaveatExists);
         }
 
         self.caveats.push(caveat);
-        self.caveats.sort_by_cached_key(|c| c.argument_number);
+        self.caveats.sort_by_cached_key(|c| c.parameter_number);
         Ok(())
     }
 
-    pub fn remove_caveat(&mut self, argument_number: u8) -> Result<Caveat, CapabilityError> {
+    /// Removes a [`Caveat`] for the given parameter number. If no caveat exists for this parameter
+    /// number, this fails with [`CapabilityError::CaveatNotFound`].
+    pub fn remove_caveat(&mut self, parameter_number: u8) -> Result<Caveat, CapabilityError> {
         let idx = self
             .caveats
-            .binary_search_by(|c| c.argument_number.cmp(&argument_number))
+            .binary_search_by(|c| c.parameter_number.cmp(&parameter_number))
             .map_err(|_| CapabilityError::CaveatNotFound)?;
         Ok(self.caveats.remove(idx))
     }
 }
 
+/// An epoch ID and its value. Updating an epoch's value invalidates any capabilities created under
+/// that epoch.
 #[derive(Debug, Clone)]
 pub struct Epoch {
+    /// The ID of the epoch
     pub id: EpochId,
+    /// The value of the epoch
     pub value: u64,
 }
 
 impl Epoch {
+    /// Creates an epoch with a random ID.
     pub fn new_random<R: Rng>(rng: &mut R) -> Epoch {
         Epoch {
             id: EpochId::new_random(rng),
             value: 0,
         }
+    }
+
+    /// Increments an epoch, invalidating all capabilities created with the same epoch ID.
+    pub fn increment(&mut self) {
+        self.value
+            .checked_add(1)
+            .expect("Should not overflow within the age of the universe");
     }
 }
