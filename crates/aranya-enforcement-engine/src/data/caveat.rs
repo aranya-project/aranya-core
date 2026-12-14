@@ -92,7 +92,31 @@ impl Caveat {
         }
     }
 
-    fn evaluate_token_bucket(&self) -> Result<(), CaveatFailure> {
-        todo!()
+    /// Evaluates the token bucket
+    fn evaluate_token_bucket(&mut self) -> Result<(), CaveatFailure> {
+        let CaveatOperation::TokenBucket(a, b, c, d) = &mut self.operation else {
+            unreachable!("Operation must be token bucket to get here");
+        };
+
+        let now = std::time::Instant::now();
+        let add_tokens = (now - *d)
+            .as_micros()
+            .try_into()
+            .map_err(|_| CaveatFailure::IntegerOutOfRange)?;
+        let new_bucket_value = (*c)
+            .checked_add(add_tokens)
+            .ok_or(CaveatFailure::IntegerOutOfRange)?;
+        *c = u64::min(new_bucket_value, *b);
+
+        let result = if *c > *a {
+            *c -= *a;
+            Ok(())
+        } else {
+            Err(CaveatFailure::ConditionFailed)
+        };
+
+        *d = now;
+
+        result
     }
 }
