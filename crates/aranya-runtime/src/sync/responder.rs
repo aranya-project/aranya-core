@@ -851,47 +851,46 @@ fn collect_commands(
     Ok((commands, command_data, index))
 }
 
-/// Most locations a [`PushStream`] keeps in its record of what it pushed.
-const PUSHED_MAX: usize = SEGMENT_BUFFER_MAX;
+/// Most locations a [`SegmentStream`] keeps in its record of what it sent.
+const SENT_MAX: usize = SEGMENT_BUFFER_MAX;
 
-/// Pushes to one subscriber, a batch of segments at a time, carrying the
-/// batch across messages.
+/// Sends the commands a peer lacks, a batch of segments at a time, carrying
+/// the batch across messages and starting the next batch without waiting
+/// to hear from the peer.
 ///
-/// Pushes are never acknowledged, so the [`PeerCache`] (what the subscriber
-/// confirmed holding) does not advance as they go out. The stream keeps its
-/// own record of what the subscriber holds once every push it sent or has
-/// queued arrives, and computes what is needed from that and the cache, so
-/// a push does not resend what an earlier one carried. A lost push leaves
-/// the record claiming too much: [`reset`](Self::reset) it when the
-/// subscriber confirms what it holds.
+/// The stream keeps its own record of what the peer holds once everything
+/// it sent or has queued arrives, and computes each batch from that and
+/// what the caller knows the peer holds, so a batch does not resend what
+/// an earlier one carried. A lost message leaves the record claiming too
+/// much: [`reset`](Self::reset) it when the peer confirms what it holds.
 #[derive(Debug)]
-pub(crate) struct PushStream {
+pub(crate) struct SegmentStream {
     /// The batch being sent, oldest first; done once `next_send` reaches
     /// its end.
     to_send: Vec<Location, SEGMENT_BUFFER_MAX>,
     next_send: usize,
-    /// The batch left out commands the subscriber needs, so another batch
+    /// The batch left out commands the peer needs, so another batch
     /// follows it.
     truncated: bool,
-    /// Locations the subscriber holds once everything sent or queued
-    /// arrives, beyond what its cache records. No location is an ancestor
+    /// Locations the peer holds once everything sent or queued arrives,
+    /// beyond what the caller knows it holds. No location is an ancestor
     /// of another.
-    pushed: Vec<Location, PUSHED_MAX>,
+    sent: Vec<Location, SENT_MAX>,
 }
 
-impl Default for PushStream {
+impl Default for SegmentStream {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PushStream {
+impl SegmentStream {
     pub(crate) const fn new() -> Self {
         Self {
             to_send: Vec::new(),
             next_send: 0,
             truncated: false,
-            pushed: Vec::new(),
+            sent: Vec::new(),
         }
     }
 
@@ -901,16 +900,144 @@ impl PushStream {
         self.next_send < self.to_send.len() || self.truncated
     }
 
-    /// Forgets the batch and the record of what was pushed. The next push
-    /// starts from the subscriber's cache.
+    /// Forgets the batch and the record of what was sent. The next batch
+    /// starts from what the caller knows the peer holds.
     pub(crate) fn reset(&mut self) {
         *self = Self::new();
     }
 
-    /// Writes the next push for `graph_id` into `target`, starting a batch
-    /// if none is in progress, and returns its length. Returns 0 when the
-    /// subscriber needs nothing beyond what `cache` and earlier pushes
-    /// cover.
+    /// Collects the next message's commands, starting a batch if none is in
+    /// progress, and hands them to `write`, which returns the message's
+    /// length. Returns 0, without calling `write`, when the peer needs
+    /// nothing beyond what `have` and earlier batches cover.
+    ///
+    /// `have` is what the peer is known to hold; it is read only when a
+    /// batch starts. The stream advances only once `write` succeeds, so a
+    /// failed write can be retried.
+    pub(crate) fn next<I>(
+        &mut self,
+        storage: &impl Storage,
+        have: I,
+        buffers: &mut TraversalBuffers,
+        write: impl FnOnce(Vec<CommandMeta, COMMAND_RESPONSE_MAX>, &[u8]) -> Result<usize, SyncError>,
+    ) -> Result<usize, SyncError>
+    where
+        I: IntoIterator<Item = Location>,
+    {
+        if self.next_send >= self.to_send.len() {
+            self.start_batch(storage, have, buffers)?;
+        }
+        if self.next_send >= self.to_send.len() {
+            return Ok(0);
+        }
+        let (commands, command_data, next_send) =
+            collect_commands(storage, &mut self.to_send, self.next_send)?;
+        let len = write(commands, &command_data)?;
+        self.next_send = next_send;
+        Ok(len)
+    }
+
+    /// Computes the next batch from `have` and the record of what was sent,
+    /// and extends the record to cover it.
+    fn start_batch<I>(
+        &mut self,
+        storage: &impl Storage,
+        have: I,
+        buffers: &mut TraversalBuffers,
+    ) -> Result<(), SyncError>
+    where
+        I: IntoIterator<Item = Location>,
+    {
+        let have: vec::Vec<Location> = have.into_iter().chain(self.sent.iter().copied()).collect();
+        (self.to_send, self.truncated) =
+            SyncResponder::find_needed_segments(have, storage, buffers)?;
+        self.next_send = 0;
+        if self.to_send.is_empty() {
+            self.truncated = false;
+            return Ok(());
+        }
+        if self.truncated {
+            for i in 0..self.to_send.len() {
+                let loc = *self.to_send.get(i).assume("index in range")?;
+                let head = storage.get_segment(loc)?.head_location()?;
+                self.record_sent(storage, head, &mut buffers.primary)?;
+            }
+        } else {
+            // The batch is everything the peer lacks, so once it arrives
+            // the peer holds all of the graph as it is now.
+            self.sent.clear();
+            for head in storage.get_heads()?.iter() {
+                self.record_sent(storage, head.location(), &mut buffers.primary)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds `loc` to the record, dropping the locations it covers. When the
+    /// record is full, it keeps the higher of `loc` and its lowest entry:
+    /// claiming less than was sent costs a resend, never a missed command.
+    fn record_sent(
+        &mut self,
+        storage: &impl Storage,
+        loc: Location,
+        buffer: &mut TraversalBuffer,
+    ) -> Result<(), StorageError> {
+        let mut i: usize = 0;
+        while let Some(&old) = self.sent.get(i) {
+            if old == loc || storage.is_ancestor(loc, old, buffer)? {
+                return Ok(());
+            }
+            if storage.is_ancestor(old, loc, buffer)? {
+                self.sent.swap_remove(i);
+                continue;
+            }
+            i = i.checked_add(1).assume("index + 1 mustn't overflow")?;
+        }
+        if let Err(loc) = self.sent.push(loc) {
+            let lowest = self
+                .sent
+                .iter_mut()
+                .min_by_key(|l| l.max_cut)
+                .assume("a full record is not empty")?;
+            if loc.max_cut > lowest.max_cut {
+                *lowest = loc;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pushes to one subscriber.
+///
+/// Pushes are never acknowledged, so the [`PeerCache`] (what the subscriber
+/// confirmed holding) does not advance as they go out; the
+/// [`SegmentStream`] records what was pushed beyond it.
+#[derive(Debug, Default)]
+pub(crate) struct PushStream {
+    stream: SegmentStream,
+}
+
+impl PushStream {
+    pub(crate) const fn new() -> Self {
+        Self {
+            stream: SegmentStream::new(),
+        }
+    }
+
+    /// Whether more can be sent without the graph changing.
+    pub(crate) fn has_more(&self) -> bool {
+        self.stream.has_more()
+    }
+
+    /// Forgets the batch and the record of what was pushed. The next push
+    /// starts from the subscriber's cache.
+    pub(crate) fn reset(&mut self) {
+        self.stream.reset();
+    }
+
+    /// Writes the next push for `graph_id` into `target` and returns its
+    /// length. Returns 0 when the subscriber needs nothing beyond what
+    /// `cache` and earlier pushes cover.
     ///
     /// On error the stream is [`reset`](Self::reset), since what it queued
     /// may not go out.
@@ -923,7 +1050,15 @@ impl PushStream {
         buffers: &mut TraversalBuffers,
         rng: impl Csprng,
     ) -> Result<usize, SyncError> {
-        let result = self.write_next(target, graph_id, provider, cache, buffers, rng);
+        let result = Self::write_next(
+            &mut self.stream,
+            target,
+            graph_id,
+            provider,
+            cache,
+            buffers,
+            rng,
+        );
         if result.is_err() {
             self.reset();
         }
@@ -931,7 +1066,7 @@ impl PushStream {
     }
 
     fn write_next(
-        &mut self,
+        stream: &mut SegmentStream,
         target: &mut [u8],
         graph_id: GraphId,
         provider: &mut impl StorageProvider,
@@ -940,110 +1075,42 @@ impl PushStream {
         rng: impl Csprng,
     ) -> Result<usize, SyncError> {
         let storage = provider.get_storage(graph_id)?;
-        if self.next_send >= self.to_send.len() {
-            self.start_batch(&*storage, cache, buffers)?;
-        }
-        if self.next_send >= self.to_send.len() {
-            return Ok(0);
-        }
-
-        let (commands, command_data, next_send) =
-            collect_commands(&*storage, &mut self.to_send, self.next_send)?;
-        let mut id = [0u8; 16];
-        rng.fill_bytes(&mut id);
-        // Each push stands alone, so receivers that decode every push with
-        // a fresh requester accept it.
-        let message = SyncType::Push {
-            message: SyncResponseMessage::SyncResponse {
-                session_id: u128::from_le_bytes(id),
-                response_index: 0,
-                commands,
-                sample: Vec::new(),
-            },
-            graph_id,
-        };
-        let length = postcard::to_slice(&message, target)?.len();
-        let total_length = length
-            .checked_add(command_data.len())
-            .assume("length + command_data_length mustn't overflow")?;
-        target
-            .get_mut(length..total_length)
-            .ok_or(SyncError::BufferTooSmall)?
-            .copy_from_slice(&command_data);
-        self.next_send = next_send;
-        Ok(total_length)
+        let have = cache.heads().iter().map(|h| h.location());
+        stream.next(&*storage, have, buffers, |commands, command_data| {
+            let mut id = [0u8; 16];
+            rng.fill_bytes(&mut id);
+            // Each push stands alone, so receivers that decode every push
+            // with a fresh requester accept it.
+            let message = SyncType::Push {
+                message: SyncResponseMessage::SyncResponse {
+                    session_id: u128::from_le_bytes(id),
+                    response_index: 0,
+                    commands,
+                    sample: Vec::new(),
+                },
+                graph_id,
+            };
+            write_with_data(target, &message, command_data)
+        })
     }
+}
 
-    /// Computes the next batch from the cache and the record of what was
-    /// pushed, and extends the record to cover it.
-    fn start_batch(
-        &mut self,
-        storage: &impl Storage,
-        cache: &PeerCache,
-        buffers: &mut TraversalBuffers,
-    ) -> Result<(), SyncError> {
-        let have: vec::Vec<Location> = cache
-            .heads()
-            .iter()
-            .map(|h| h.location())
-            .chain(self.pushed.iter().copied())
-            .collect();
-        (self.to_send, self.truncated) =
-            SyncResponder::find_needed_segments(have, storage, buffers)?;
-        self.next_send = 0;
-        if self.to_send.is_empty() {
-            self.truncated = false;
-            return Ok(());
-        }
-        if self.truncated {
-            for i in 0..self.to_send.len() {
-                let loc = *self.to_send.get(i).assume("index in range")?;
-                let head = storage.get_segment(loc)?.head_location()?;
-                self.record_pushed(storage, head, &mut buffers.primary)?;
-            }
-        } else {
-            // The batch is everything the subscriber lacks, so once it
-            // arrives the subscriber holds all of the graph as it is now.
-            self.pushed.clear();
-            for head in storage.get_heads()?.iter() {
-                self.record_pushed(storage, head.location(), &mut buffers.primary)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Adds `loc` to the record, dropping the locations it covers. When the
-    /// record is full, it keeps the higher of `loc` and its lowest entry:
-    /// claiming less than was pushed costs a resend, never a missed command.
-    fn record_pushed(
-        &mut self,
-        storage: &impl Storage,
-        loc: Location,
-        buffer: &mut TraversalBuffer,
-    ) -> Result<(), StorageError> {
-        let mut i: usize = 0;
-        while let Some(&old) = self.pushed.get(i) {
-            if old == loc || storage.is_ancestor(loc, old, buffer)? {
-                return Ok(());
-            }
-            if storage.is_ancestor(old, loc, buffer)? {
-                self.pushed.swap_remove(i);
-                continue;
-            }
-            i = i.checked_add(1).assume("index + 1 mustn't overflow")?;
-        }
-        if let Err(loc) = self.pushed.push(loc) {
-            let lowest = self
-                .pushed
-                .iter_mut()
-                .min_by_key(|l| l.max_cut)
-                .assume("a full record is not empty")?;
-            if loc.max_cut > lowest.max_cut {
-                *lowest = loc;
-            }
-        }
-        Ok(())
-    }
+/// Writes `message` followed by `command_data` into `target` and returns
+/// the total length.
+fn write_with_data(
+    target: &mut [u8],
+    message: &SyncType,
+    command_data: &[u8],
+) -> Result<usize, SyncError> {
+    let length = postcard::to_slice(message, target)?.len();
+    let total_length = length
+        .checked_add(command_data.len())
+        .assume("length + command_data_length mustn't overflow")?;
+    target
+        .get_mut(length..total_length)
+        .ok_or(SyncError::BufferTooSmall)?
+        .copy_from_slice(command_data);
+    Ok(total_length)
 }
 
 /// Atomically add both the command policy and bytes.
