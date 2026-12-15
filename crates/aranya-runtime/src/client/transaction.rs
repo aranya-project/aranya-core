@@ -5,6 +5,7 @@ use alloc::{
 use core::{marker::PhantomData, mem};
 
 use buggy::{BugExt as _, bug};
+use itertools::Itertools as _;
 use tracing::{error, instrument, warn};
 
 use super::braiding;
@@ -176,10 +177,8 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             (HeadSet::single(head), facts)
         } else {
             // Multi-head: braid the heads into a merged fact index.
-            // TODO(multi-policy): if heads can have differing policies, fold choose_policy
-            // over the head set instead of taking head 0's policy.
             let head_locs: Vec<Location> = heads.iter().map(|h| h.location()).collect();
-            let policy_id = storage.get_segment(head_locs[0])?.policy();
+            let policy_id = choose_policy(storage, head_locs.iter().copied())?;
             let policy = policy_store.get_policy(policy_id)?;
             let (facts, lca) = evaluate_braid::<_, PS, F, MS>(
                 storage,
@@ -384,7 +383,8 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             return Err(InvalidMerge::SequentialParents.into());
         }
 
-        let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
+        let policy_id = choose_policy(storage, [left_loc, right_loc])?;
+        let policy = policy_store.get_policy(policy_id)?;
 
         // Braid commands from left and right into an ordered sequence.
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
@@ -672,8 +672,8 @@ where
     // would only duplicate what `commit` delivered.
     let mut null = NullSink;
     let merged = fold_merge_pairs(heads.iter(), |mut left, mut right| {
-        let (policy, policy_id) =
-            choose_policy(storage, policy_store, left.location(), right.location())?;
+        let policy_id = choose_policy(storage, [left.location(), right.location()])?;
+        let policy = policy_store.get_policy(policy_id)?;
 
         let mut buf = [0u8; MAX_COMMAND_LENGTH];
         let merge_ids =
@@ -740,30 +740,21 @@ where
     })
 }
 
-/// Select the policy from two locations with the greatest serial value.
-fn choose_policy<PS: PolicyStore>(
+/// Gets the most recent policy over a set of locations.
+fn choose_policy(
     storage: &impl Storage,
-    policy_store: &mut PS,
-    left: Location,
-    right: Location,
-) -> Result<(PS::Policy, PolicyId), ClientError> {
-    let left = get_policy(storage, policy_store, left)?;
-    let right = get_policy(storage, policy_store, right)?;
-    if left.1 != right.1 {
-        bug!("merging different policies, should be unreachable?");
-    }
-    Ok(left)
-}
-
-fn get_policy<PS: PolicyStore>(
-    storage: &impl Storage,
-    policy_store: &mut PS,
-    location: Location,
-) -> Result<(PS::Policy, PolicyId), ClientError> {
-    let segment = storage.get_segment(location)?;
-    let policy_id = segment.policy();
-    let policy = policy_store.get_policy(policy_id)?;
-    Ok((policy, policy_id))
+    locations: impl IntoIterator<Item = Location>,
+) -> Result<PolicyId, ClientError> {
+    let (_epoch, policy_id) = locations
+        .into_iter()
+        .map(|loc| {
+            storage
+                .get_segment(loc)
+                .map(|seg| (seg.next_epoch(), seg.next_policy()))
+        })
+        .process_results(|iter| iter.max_by_key(|&(epoch, _)| epoch))?
+        .assume("choose_policy given at least one location")?;
+    Ok(policy_id)
 }
 
 #[cfg(test)]

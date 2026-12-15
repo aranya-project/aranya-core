@@ -38,9 +38,9 @@ use rkyv::{
 use self::triemap::TrieMap;
 use crate::{
     Address, Bytes, Checkpoint, CmdId, Command, CommandExt as _, Fact, FactIndex, FactPerspective,
-    GraphId, HeadSet, HeadSetOffset, Keys, LocatedAddress, Location, MaxCut, Perspective, PolicyId,
-    Prior, Prioritized, Priority, Query, QueryMut, Revertable, Segment, SegmentIndex, Storage,
-    StorageError, StorageProvider,
+    FinalizeEpoch, GraphId, HeadSet, HeadSetOffset, Keys, LocatedAddress, Location, MaxCut,
+    Perspective, PolicyId, Prior, Prioritized, Priority, Query, QueryMut, Revertable, Segment,
+    SegmentIndex, Storage, StorageError, StorageProvider,
     util::{DeserInfallible as _, NonEmpty},
 };
 
@@ -91,6 +91,10 @@ struct SegmentRepr {
     ///
     /// Will differ from `current_policy` for segments ending with upgrade commands.
     next_policy: PolicyId,
+    /// The epoch for commands in this segment.
+    current_epoch: FinalizeEpoch,
+    /// The epoch used for descendants of this segment.
+    next_epoch: FinalizeEpoch,
     /// Offset in file to associated fact index.
     facts: u64,
     /// Prior fact offset used to reconstruct facts within segment.
@@ -144,6 +148,7 @@ struct FactIndexRepr {
 pub struct LinearPerspective<R> {
     prior: Prior<Location>,
     parents: Prior<Address>,
+    epoch: FinalizeEpoch,
     policy: PolicyId,
     facts: LinearFactPerspective<R>,
     commands: Vec<CommandData>,
@@ -156,6 +161,7 @@ impl<R> LinearPerspective<R> {
     fn new(
         prior: Prior<Location>,
         parents: Prior<Address>,
+        epoch: FinalizeEpoch,
         policy: PolicyId,
         prior_facts: FactPerspectivePrior<R>,
         max_cut: MaxCut,
@@ -164,6 +170,7 @@ impl<R> LinearPerspective<R> {
         Self {
             prior,
             parents,
+            epoch,
             policy,
             facts: LinearFactPerspective::new(prior_facts),
             commands: Vec::new(),
@@ -229,6 +236,7 @@ impl<FM: IoManager> StorageProvider for LinearStorageProvider<FM> {
         LinearPerspective::new(
             Prior::None,
             Prior::None,
+            FinalizeEpoch::ZERO,
             policy_id,
             FactPerspectivePrior::None,
             MaxCut::new(0),
@@ -320,6 +328,7 @@ impl<W: Write> LinearStorage<W> {
         assert!(matches!(init.prior, Prior::None));
         assert!(matches!(init.parents, Prior::None));
         assert!(matches!(init.facts.prior, FactPerspectivePrior::None));
+        assert_eq!(init.epoch, FinalizeEpoch::ZERO);
 
         let mut map = init.facts.map;
         map.retain(|_, kv| !kv.is_empty());
@@ -344,6 +353,8 @@ impl<W: Write> LinearStorage<W> {
             parents: Prior::None,
             current_policy: init.policy,
             next_policy: init.policy,
+            current_epoch: init.epoch,
+            next_epoch: init.epoch,
             facts,
             prior_facts: None,
             commands,
@@ -638,15 +649,16 @@ impl<F: Write> Storage for LinearStorage<F> {
         };
         let prior = Prior::Single(parent);
 
-        let policy = if is_last {
-            segment.repr.next_policy
+        let (epoch, policy) = if is_last {
+            (segment.repr.next_epoch, segment.repr.next_policy)
         } else {
-            segment.repr.current_policy
+            (segment.repr.current_epoch, segment.repr.current_policy)
         };
 
         let perspective = LinearPerspective::new(
             prior,
             Prior::Single(command.address()?),
+            epoch,
             policy,
             prior_facts,
             command
@@ -722,11 +734,14 @@ impl<F: Write> Storage for LinearStorage<F> {
             return Err(StorageError::PolicyMismatch);
         }
 
+        let epoch = core::cmp::max(left_segment.next_epoch(), right_segment.next_epoch());
+
         let prior = Prior::Merge(left, right);
 
         let perspective = LinearPerspective::new(
             prior,
             parent,
+            epoch,
             policy_id,
             FactPerspectivePrior::FactIndex {
                 offset: braid.repr.offset.to_native(),
@@ -801,12 +816,25 @@ impl<F: Write> Storage for LinearStorage<F> {
             perspective.max_cut.get(),
         )?;
 
+        let (next_policy, next_epoch) = match next_policy {
+            None => (perspective.policy, perspective.epoch),
+            Some(id) => (
+                id,
+                perspective
+                    .epoch
+                    .increment()
+                    .assume("epoch doesn't overflow")?,
+            ),
+        };
+
         let repr = self.writer.append(|offset| SegmentRepr {
             offset: SegmentIndex::new(offset),
             prior: perspective.prior,
             parents: perspective.parents,
             current_policy: perspective.policy,
-            next_policy: next_policy.unwrap_or(perspective.policy),
+            next_policy,
+            current_epoch: perspective.epoch,
+            next_epoch,
             facts,
             prior_facts,
             commands,
@@ -854,6 +882,10 @@ impl<R: Read> Segment for LinearSegment<R> {
 
     fn next_policy(&self) -> PolicyId {
         self.repr.next_policy
+    }
+
+    fn next_epoch(&self) -> FinalizeEpoch {
+        self.repr.next_epoch
     }
 
     fn prior(&self) -> Prior<Location> {
