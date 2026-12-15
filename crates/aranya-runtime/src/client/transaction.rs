@@ -1021,18 +1021,12 @@ mod test {
         }
 
         pub fn flush(&mut self) {
-            if let Some(p) = Option::take(&mut self.trx.perspective) {
-                let seg = self
-                    .client
-                    .provider
-                    .get_storage(self.trx.graph_id)
-                    .unwrap()
-                    .write(p)
-                    .unwrap();
-                self.trx
-                    .heads
-                    .insert(seg.head_id(), seg.head_location().unwrap());
-            }
+            let storage = self
+                .client
+                .provider()
+                .get_storage(self.trx.graph_id)
+                .unwrap();
+            self.trx.flush(storage).unwrap();
         }
 
         pub fn commit(&mut self) -> Result<(), ClientError> {
