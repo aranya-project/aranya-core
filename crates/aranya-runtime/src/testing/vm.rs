@@ -333,7 +333,7 @@ pub fn random_seal_ctx() -> (SealCtx<Arc<DefaultEngine>>, Vec<u8>) {
         key: SigningKey::new(Rng),
     };
     let verifying_key =
-        postcard::to_allocvec(&seal_ctx.key.public().expect("can compute verifying key"))
+        postcard::to_vec(&seal_ctx.key.public().expect("can compute verifying key"))
             .expect("can serialize verifying key");
     (seal_ctx, verifying_key)
 }

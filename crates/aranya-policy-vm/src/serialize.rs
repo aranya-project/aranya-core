@@ -196,20 +196,20 @@ impl DeserializeCtx<'_> {
         Ok(match kind {
             TypeKind::Unit => Value::Unit,
             TypeKind::String => {
-                let x = postcard_core::de::try_take_str_temp(self)?.ok_or(Bad)?;
+                let x = postcard_core::de::try_take_str(self)?;
                 let x = x.parse().map_err(|_| Bad)?;
                 Value::String(x)
             }
             TypeKind::Bytes => {
-                let x = postcard_core::de::try_take_bytes_temp(self)?.ok_or(Bad)?;
+                let x = postcard_core::de::try_take_bytes(self)?;
                 Value::Bytes(x.to_vec())
             }
             TypeKind::Int => {
-                let x = postcard_core::de::try_take_i64(self)?.ok_or(Bad)?;
+                let x = postcard_core::de::try_take_i64(self)?;
                 Value::Int(x)
             }
             TypeKind::Bool => {
-                let x = postcard_core::de::try_take_bool(self)?.ok_or(Bad)?;
+                let x = postcard_core::de::try_take_bool(self)?;
                 Value::Bool(x)
             }
             TypeKind::Id => {
@@ -229,7 +229,7 @@ impl DeserializeCtx<'_> {
                     .enum_defs
                     .get(ident)
                     .ok_or_else(|| DeserializeError::UnknownEnum(ident.clone()))?;
-                let x = postcard_core::de::try_take_i64(self)?.ok_or(Bad)?;
+                let x = postcard_core::de::try_take_i64(self)?;
                 if !def.variants.iter().any(|(_, v)| *v == x) {
                     return Err(Bad);
                 }
@@ -267,21 +267,20 @@ impl DeserializeCtx<'_> {
 
 impl<'de, 'i: 'de> postcard_core::de::Flavor<'de> for DeserializeCtx<'i> {
     type Remainder = &'i [u8];
-    type Source = ();
-    type PopError = DeserializeError;
+    type PopError = postcard_core::de::UnexpectedEnd;
     type FinalizeError = Infallible;
 
     fn pop(&mut self) -> Result<u8, Self::PopError> {
         self.bytes
             .split_off_first()
             .copied()
-            .ok_or(DeserializeError::UnexpectedEnd)
+            .ok_or(postcard_core::de::UnexpectedEnd)
     }
 
     fn try_take_n(&mut self, ct: usize) -> Result<&'de [u8], Self::PopError> {
         self.bytes
             .split_off(..ct)
-            .ok_or(DeserializeError::UnexpectedEnd)
+            .ok_or(postcard_core::de::UnexpectedEnd)
     }
 
     fn finalize(self) -> Result<Self::Remainder, Self::FinalizeError> {
@@ -298,6 +297,27 @@ impl From<Infallible> for SerializeError {
 impl From<Infallible> for DeserializeError {
     fn from(err: Infallible) -> Self {
         match err {}
+    }
+}
+
+impl From<postcard_core::de::UnexpectedEnd> for DeserializeError {
+    fn from(_: postcard_core::de::UnexpectedEnd) -> Self {
+        Self::UnexpectedEnd
+    }
+}
+
+impl From<postcard_core::de::DecodeError<postcard_core::de::UnexpectedEnd>> for DeserializeError {
+    fn from(error: postcard_core::de::DecodeError<postcard_core::de::UnexpectedEnd>) -> Self {
+        use postcard_core::de::{DecodeError, UnexpectedEnd};
+        match error {
+            DecodeError::Pop(UnexpectedEnd) => Self::UnexpectedEnd,
+            DecodeError::BadVarint
+            | DecodeError::BadBool
+            | DecodeError::BadOption
+            | DecodeError::BadUtf8
+            | DecodeError::BadChar => Self::BadInput,
+            _ => Self::BadInput,
+        }
     }
 }
 
@@ -380,7 +400,7 @@ mod test {
             m_struct: Simple { m_int: 3 },
         };
 
-        let rust_ser = postcard::to_allocvec(&rust_in).unwrap();
+        let rust_ser = postcard::to_vec(&rust_in).unwrap();
         let value_de = machine
             .deserialize_struct(ident!("Complex"), &rust_ser)
             .unwrap();

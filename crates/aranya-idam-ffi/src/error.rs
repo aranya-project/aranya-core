@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-use core::fmt;
+use core::{convert::Infallible, fmt};
 
 use aranya_crypto::{BaseId, ImportError, UnwrapError, WrapError, id::IdError};
 use aranya_policy_vm::{MachineError, MachineErrorType, MachineIOError};
@@ -70,8 +70,14 @@ impl From<KeyNotFound> for Error {
     }
 }
 
-impl From<postcard::Error> for Error {
-    fn from(err: postcard::Error) -> Self {
+impl From<postcard::SerializerError<Infallible, Infallible>> for Error {
+    fn from(err: postcard::SerializerError<Infallible, Infallible>) -> Self {
+        Self::new(ErrorKind::Encoding, err)
+    }
+}
+
+impl From<postcard::DeserializerError<postcard::UnexpectedEnd, Infallible>> for Error {
+    fn from(err: postcard::DeserializerError<postcard::UnexpectedEnd, Infallible>) -> Self {
         Self::new(ErrorKind::Encoding, err)
     }
 }

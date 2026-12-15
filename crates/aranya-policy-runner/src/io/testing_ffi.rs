@@ -108,7 +108,7 @@ impl<'o, KS: KeyStore> TestingFfi<'o, KS> {
         let pk = sk
             .public()
             .expect("could not get public key from secret key");
-        postcard::to_allocvec(&pk).map_err(|e| {
+        postcard::to_vec(&pk).map_err(|e| {
             tracing::error!("Could not serialize pubkey: {e}");
             MachineError::new(MachineErrorType::Unknown(
                 "Could not serialize pubkey".to_string(),
