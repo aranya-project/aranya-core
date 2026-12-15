@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aranya-enforcement-engine"
+version = "0.1.0"
+dependencies = [
+ "rand 0.10.2",
+ "thiserror",
+]
+
+[[package]]
 name = "aranya-fast-channels"
 version = "0.20.0"
 dependencies = [
