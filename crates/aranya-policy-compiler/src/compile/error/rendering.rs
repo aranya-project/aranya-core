@@ -295,10 +295,6 @@ impl SimpleError for error::AlreadyDefined {
     }
     fn annotations(&self) -> impl IntoIterator<Item = (Span, Cow<'_, str>)> {
         let Self { primary, prev } = self;
-        // Flavors, builtins, and FFI definitions have no source location.
-        if let error::Reference::Flavor(_) = prev {
-            return vec![(primary.span(), format!("reserved for {prev}").into())];
-        }
         let mut annotations = vec![(
             primary.span(),
             format!("re-defined as {primary} here").into(),
@@ -310,14 +306,15 @@ impl SimpleError for error::AlreadyDefined {
     }
     fn notes(&self) -> impl IntoIterator<Item = Cow<'_, str>> {
         let Self { prev, .. } = self;
-        // Builtins and FFI definitions have no source location, so describe
+        // Builtins, flavors, and FFI definitions have no source location, so describe
         // the previous definition in a note instead of a label.
-        if !prev.span().is_empty() || matches!(prev, error::Reference::Flavor(_)) {
+        if !prev.span().is_empty() {
             return None;
         }
         Some(match prev {
-            error::Reference::Callable(_) => "already defined by a builtin".into(),
-            _ => format!("already defined as {prev}").into(),
+            error::Reference::Callable(_) => "defined by a builtin".into(),
+            error::Reference::Flavor(_) => "defined by a flavor".into(),
+            _ => format!("defined as {prev} previously").into(),
         })
     }
 }
