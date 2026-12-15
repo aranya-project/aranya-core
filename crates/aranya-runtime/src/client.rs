@@ -46,12 +46,28 @@ pub enum ClientError {
     /// split into two separate graph states which can never successfully sync.
     #[error("found parallel finalize commands during braid")]
     ParallelFinalize,
+    #[error("invalid merge command")]
+    InvalidMerge(#[from] InvalidMerge),
     #[error("concurrent transaction usage")]
     ConcurrentTransaction,
     #[error("this client cannot author commands")]
     NotAnAuthor,
     #[error(transparent)]
     Bug(#[from] Bug),
+}
+
+/// Describes an invalid merge command.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidMerge {
+    #[error("the parents are the same")]
+    EqualParents,
+    #[error("the parents are not in the correct order")]
+    UnorderedParents,
+    #[error("the parents are sequential")]
+    SequentialParents,
+    #[error("the ID is not correct")]
+    BadId,
 }
 
 /// Keeps track of client graph state.
@@ -241,7 +257,7 @@ where
     pub fn hello_head(&mut self, graph_id: GraphId) -> Result<Address, ClientError> {
         let storage = &*self.provider.get_storage(graph_id)?;
         let heads = storage.get_heads()?;
-        transaction::synthetic_head(storage, &mut self.policy_store, heads)
+        transaction::synthetic_head::<PS::Policy>(heads)
     }
 
     /// Returns whether a hello notification advertising `head` warrants

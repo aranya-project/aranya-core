@@ -286,7 +286,10 @@ impl SimpleError for error::AlreadyDefined {
     }
     fn annotations(&self) -> impl IntoIterator<Item = (Span, Cow<'_, str>)> {
         let Self { primary, prev } = self;
-        // Builtins and FFI definitions have no source location.
+        // Flavors, builtins, and FFI definitions have no source location.
+        if let error::Reference::Flavor(_) = prev {
+            return vec![(primary.span(), format!("reserved for {prev}").into())];
+        }
         if prev.span().is_empty() {
             let msg = match prev {
                 error::Reference::Callable(_) => "already defined by a builtin".into(),

@@ -674,8 +674,11 @@ pub trait Segment {
     /// Returns the id for the policy used for this segment.
     fn policy(&self) -> PolicyId;
 
-    /// Returns the prior segments for this segment.
+    /// Returns the prior locations for this segment.
     fn prior(&self) -> Prior<Location>;
+
+    /// Returns the prior addresses for this segment.
+    fn prior_addresses(&self) -> Prior<Address>;
 
     /// Returns the command at the given location.
     fn get_command(&self, location: Location) -> Option<Self::Command<'_>>;

@@ -60,8 +60,7 @@ impl Envelope {
         match self {
             Self::Init(e) => e.author_id,
             Self::Basic(e) => e.author_id,
-            // TODO(jdygert): Handle certified command properly
-            Self::Finalize(_) => DeviceId::default(),
+            Self::Finalize(e) => e.author_id,
             Self::Ephemeral(e) => e.author_id,
         }
     }
@@ -84,6 +83,8 @@ pub struct BasicEnvelope {
 pub struct FinalizeEnvelope {
     pub command_id: CmdId,
     pub parent_id: CmdId,
+    // TODO(certified): Remove
+    pub author_id: DeviceId,
     pub fact_root: BaseId,
 }
 

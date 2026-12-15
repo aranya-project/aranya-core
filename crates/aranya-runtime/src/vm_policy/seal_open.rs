@@ -96,6 +96,7 @@ pub(super) fn seal_with_key<CS: CipherSuite>(
         "finalize" => Envelope::Finalize(FinalizeEnvelope {
             command_id,
             parent_id,
+            author_id,
             fact_root,
         }),
         "ephemeral" => Envelope::Ephemeral(EphemeralEnvelope {
