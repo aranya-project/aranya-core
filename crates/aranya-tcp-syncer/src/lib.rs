@@ -71,6 +71,7 @@ where
     SP: StorageProvider,
     S: Sink<<PS as PolicyStore>::Effect>,
 {
+    set_timeouts(&stream)?;
     let Some(req) = read_frame(&mut stream, MAX_REQUEST_SIZE)? else {
         bail!("connection closed before a request");
     };
@@ -423,19 +424,29 @@ fn read_frame(stream: &mut TcpStream, max: usize) -> Result<Option<Vec<u8>>> {
 /// Sends `message` to `peer` without waiting for a reply.
 fn send(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<()> {
     let mut stream = TcpStream::connect(peer)?;
+    set_timeouts(&stream)?;
     write_frame(&mut stream, &[return_address, message])
 }
 
-/// How long a request waits for each reply. The push thread makes
-/// requests while holding the syncer's lock, so two peers waiting on each
-/// other give up rather than deadlock.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection waits for each read or write. The push thread
+/// makes requests while holding the syncer's lock, so two peers waiting on
+/// each other give up rather than deadlock, and the server answers one
+/// connection at a time, so a peer that stops reading or writing cannot
+/// stall it.
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Bounds each read and write on `stream` by [`IO_TIMEOUT`].
+fn set_timeouts(stream: &TcpStream) -> Result<()> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    Ok(())
+}
 
 /// Sends `message` to `peer` and returns the connection its replies
 /// arrive on.
 fn request(peer: SocketAddr, return_address: &[u8], message: &[u8]) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(peer)?;
-    stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+    set_timeouts(&stream)?;
     write_frame(&mut stream, &[return_address, message])?;
     Ok(stream)
 }
