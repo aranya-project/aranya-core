@@ -1483,6 +1483,41 @@ fn full_reply_sessions_refuse_polls() {
 }
 
 #[test]
+fn abandoning_an_answer_frees_its_session() {
+    type OneReply = FixedReplySessions<Peer, 1>;
+    let mut a: Node<HeapSlots<Peer, Ticks>, OneReply> =
+        Node::with_syncer("a", Syncer::new_in(HeapSlots::new(), OneReply::new()));
+    let g = a.new_graph();
+    a.action(g, 1);
+
+    // "c" holds the only reply session, then polls again.
+    let mut c = Node::new("c");
+    c.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (_, request) = send_poll(&mut c, at(0));
+    let inbound = a.handle_incoming("c", &request, at(0)).unwrap();
+    let old = reply_of(&a, inbound).1.expect("more follow");
+    let inbound = a.handle_incoming("c", &request, at(0)).unwrap();
+    let new = reply_of(&a, inbound).1.expect("more follow");
+
+    // Abandoning the replaced answer leaves the later one going.
+    a.syncer.abandon_reply(&"c", old);
+    let mut b = Node::new("b");
+    b.syncer.sync_now(&"a", g, at(0)).unwrap();
+    let (_, request) = send_poll(&mut b, at(0));
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    assert!(reply_of(&a, inbound).1.is_none(), "still full");
+
+    // Abandoning the current answer frees the session for "b".
+    a.syncer.abandon_reply(&"c", new);
+    assert_eq!(
+        a.next_reply("c", new).unwrap(),
+        Inbound::Ignored(IgnoreReason::StaleToken)
+    );
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    assert!(reply_of(&a, inbound).1.is_some());
+}
+
+#[test]
 fn removing_a_peer_ends_its_answer() {
     let mut a = Node::new("a");
     let g = a.new_graph();

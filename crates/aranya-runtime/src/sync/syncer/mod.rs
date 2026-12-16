@@ -1025,6 +1025,21 @@ where
         self.send_reply(graph_id, peer, cx, out)
     }
 
+    /// Ends the answer `more` names without sending the rest, as when the
+    /// connection it was going out on fails, freeing its reply session.
+    /// Does nothing if the answer already ended or a later poll replaced
+    /// it.
+    pub fn abandon_reply(&mut self, peer: &A, more: MoreReplies) {
+        let MoreReplies { graph_id, seq } = more;
+        if self
+            .replies
+            .get_mut(graph_id, peer)
+            .is_some_and(|session| session.seq == seq)
+        {
+            self.replies.remove(graph_id, peer);
+        }
+    }
+
     /// Encodes the next reply from `peer`'s reply session for `graph_id`,
     /// dropping the session once it has nothing more to send.
     fn send_reply<PS, SP, K, R, MS>(
