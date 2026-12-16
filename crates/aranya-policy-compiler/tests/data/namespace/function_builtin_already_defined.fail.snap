@@ -1,6 +1,4 @@
 error: the name `add` is defined multiple times
   |
 1 | function add(x: int, y: int) int {
-  |          ^^^ re-defined as function `add` here
-  |
-  = note: defined by a builtin
+  |          ^^^ function `add` conflicts with builtin `add`
