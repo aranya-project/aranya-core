@@ -82,7 +82,15 @@ where
         .dispatch(peer_address, req, &mut buffer)?;
     // The lock is not held while a reply is written.
     while let Inbound::Reply { len, more } = inbound {
-        write_frame(&mut stream, &[&buffer[..len]])?;
+        if let Err(err) = write_frame(&mut stream, &[&buffer[..len]]) {
+            if let Some(more) = more {
+                syncer
+                    .lock()
+                    .expect("poisoned")
+                    .abandon_reply(peer_address, more);
+            }
+            return Err(err);
+        }
         let Some(more) = more else {
             break;
         };
@@ -269,6 +277,12 @@ where
         Ok(self
             .poller
             .next_reply(&peer_address, more, &mut cx, target)?)
+    }
+
+    /// Ends `peer_address`'s poll answer that `more` names without sending
+    /// the rest, as when its connection fails.
+    pub fn abandon_reply(&mut self, peer_address: SocketAddr, more: MoreReplies) {
+        self.poller.abandon_reply(&peer_address, more);
     }
 
     /// Notes that `graph_id` changed and sends what is due, pushes to
