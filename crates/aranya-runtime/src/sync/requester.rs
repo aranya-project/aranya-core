@@ -133,6 +133,8 @@ pub struct SyncRequester {
     state: SyncRequesterState,
     max_bytes: u64,
     next_message_index: u64,
+    /// Message bytes of the `SyncResponse`s received so far.
+    received_bytes: u64,
     /// The `SyncEnd` said the responder stopped at our budget.
     remaining: bool,
 }
@@ -151,6 +153,7 @@ impl SyncRequester {
             state: SyncRequesterState::New,
             max_bytes: 0,
             next_message_index: 0,
+            received_bytes: 0,
             remaining: false,
         }
     }
@@ -163,12 +166,14 @@ impl SyncRequester {
             state: SyncRequesterState::Waiting,
             max_bytes: 0,
             next_message_index: 0,
+            received_bytes: 0,
             remaining: false,
         }
     }
 
     /// Sets the most message bytes to ask the responder for, beyond its
-    /// first reply, which is always sent. Defaults to 0: one reply.
+    /// first reply, which is always sent. Defaults to 0: one reply. A reply
+    /// past the budget is rejected with [`SyncError::OverBudget`].
     pub fn set_max_bytes(&mut self, max_bytes: u64) {
         self.max_bytes = max_bytes;
     }
@@ -267,6 +272,9 @@ impl SyncRequester {
         let (message, remaining): (SyncResponseMessage, &'data [u8]) =
             postcard::take_from_bytes(data)?;
 
+        if matches!(message, SyncResponseMessage::SyncResponse { .. }) {
+            self.charge(data.len())?;
+        }
         let ended = matches!(message, SyncResponseMessage::SyncEnd { .. });
         let replied = ended || matches!(message, SyncResponseMessage::SyncResponse { .. });
         let reply = self.get_sync_commands(message, remaining)?;
@@ -274,6 +282,24 @@ impl SyncRequester {
             cache.reply_received();
         }
         Ok((reply, ended))
+    }
+
+    /// Counts a `SyncResponse` of `len` bytes against `max_bytes`. The
+    /// first is always allowed; a later one the budget has no room for is
+    /// one the responder should not have sent, and ends the session.
+    fn charge(&mut self, len: usize) -> Result<(), SyncError> {
+        let len = u64::try_from(len).assume("a message length fits in u64")?;
+        let first = self.next_message_index == 0;
+        match self.received_bytes.checked_add(len) {
+            Some(received) if first || received <= self.max_bytes => {
+                self.received_bytes = received;
+                Ok(())
+            }
+            _ => {
+                self.state = SyncRequesterState::Closed;
+                Err(SyncError::OverBudget)
+            }
+        }
     }
 
     /// Apply a push received via [`SyncIncoming::Push`](super::SyncIncoming::Push).

@@ -112,6 +112,8 @@ pub enum SyncError {
     MalformedResponse,
     #[error("unsupported sync request")]
     UnsupportedRequest,
+    #[error("sync response exceeds the requested max_bytes")]
+    OverBudget,
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
     #[error("serialize error: {0}")]

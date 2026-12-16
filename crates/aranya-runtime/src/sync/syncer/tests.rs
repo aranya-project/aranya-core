@@ -1570,3 +1570,50 @@ fn budget_overrun_polls_again_at_once() {
     net.assert_same_head(g, "a", "b");
     assert_eq!(net.node("b").polls_sent(), 2);
 }
+
+/// `request`, a poll, asking for `budget` bytes instead.
+fn with_max_bytes(request: &[u8], budget: u64) -> Vec<u8> {
+    use crate::sync::{SyncRequestMessage, wire::SyncType};
+    let mut poll: SyncType = postcard::from_bytes(request).unwrap();
+    let SyncType::Poll {
+        request: SyncRequestMessage::SyncRequest { max_bytes, .. },
+    } = &mut poll
+    else {
+        panic!("expected a sync request");
+    };
+    *max_bytes = budget;
+    let mut buf = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
+    let len = postcard::to_slice(&poll, &mut buf).unwrap().len();
+    buf.truncate(len);
+    buf
+}
+
+#[test]
+fn replies_past_the_budget_fail_the_poll() {
+    let mut a = Node::new("a");
+    let g = a.new_graph();
+    for i in 1..=300 {
+        a.action(g, i);
+    }
+    let mut b = Node::new("b");
+    b.syncer
+        .add_peer("a", g, PeerConfig::immediate(), at(0))
+        .unwrap();
+    let (ob, request) = send_poll(&mut b, at(0));
+    // "b" asks for one reply; "a" answers as if asked for all.
+    let request = with_max_bytes(&request, u64::MAX);
+    let inbound = a.handle_incoming("b", &request, at(0)).unwrap();
+    let (first, more) = reply_of(&a, inbound);
+    assert!(matches!(
+        b.handle_reply(ob.token(), &first, at(0)),
+        Ok(Inbound::Committed { .. })
+    ));
+    let inbound = a.next_reply("b", more.expect("more follow")).unwrap();
+    let (second, _) = reply_of(&a, inbound);
+    assert!(matches!(
+        b.handle_reply(ob.token(), &second, at(0)),
+        Err(SyncerError::Sync(SyncError::OverBudget))
+    ));
+    assert!(!b.syncer.awaits_reply(&ob.token()));
+    assert_eq!(b.syncer.next_deadline(), Some(at(1)));
+}
