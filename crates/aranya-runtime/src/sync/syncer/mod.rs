@@ -283,6 +283,12 @@ struct PollReply {
     changed: bool,
 }
 
+/// Whether `session`'s answer has waited past its idle deadline for its
+/// next reply to be asked for.
+fn idle_past<A, T: SyncInstant>(session: &ReplySession<A, T>, now: T) -> bool {
+    session.idle_at.is_some_and(|at| now >= at)
+}
+
 /// Whether we hold `graph_id`. Any error other than a missing graph is
 /// treated as holding it, so the caller goes on to surface it.
 fn holds_graph<PS: PolicyStore, SP: StorageProvider>(
@@ -349,7 +355,7 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///         while let Inbound::Reply { len, more } = inbound {
 ///             conn.reply(&out[..len])?;
 ///             let Some(more) = more else { break };
-///             inbound = syncer.next_reply(&peer, more, &mut cx, out)?;
+///             inbound = syncer.next_reply(&peer, more, now, &mut cx, out)?;
 ///         }
 ///     }
 ///
@@ -398,7 +404,7 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///
 /// Per-peer state lives in caller-supplied [`SyncSlots`]: [`HeapSlots`]
 /// grows on demand, [`FixedSlots`] is inline and allocation-free.
-pub struct Syncer<A, T, S = HeapSlots<A, T>, P = HeapReplySessions<A>> {
+pub struct Syncer<A, T, S = HeapSlots<A, T>, P = HeapReplySessions<A, T>> {
     schedule: Schedule<S>,
     /// Polls being answered.
     replies: P,
@@ -446,7 +452,7 @@ where
     A: Clone + Eq,
     T: SyncInstant,
     S: SyncSlots<Peer = A, Instant = T> + Default,
-    P: ReplySessions<Peer = A> + Default,
+    P: ReplySessions<Peer = A, Instant = T> + Default,
 {
     fn default() -> Self {
         Self::new_in(S::default(), P::default())
@@ -458,7 +464,7 @@ where
     A: Clone + Eq,
     T: SyncInstant,
     S: SyncSlots<Peer = A, Instant = T>,
-    P: ReplySessions<Peer = A>,
+    P: ReplySessions<Peer = A, Instant = T>,
 {
     /// Creates a syncer with [`Limits::default`], storing per-peer state in
     /// the caller-supplied `slots` and the polls it is answering in
@@ -685,7 +691,7 @@ where
     A: Clone + Eq,
     T: SyncInstant,
     S: SyncSlots<Peer = A, Instant = T>,
-    P: ReplySessions<Peer = A>,
+    P: ReplySessions<Peer = A, Instant = T>,
 {
     /// Produces the next due outbound message, encoded into `out`, or `None`
     /// when nothing is due at `now`.
@@ -819,7 +825,7 @@ where
         MS: Fn() -> Result<F, StorageError>,
     {
         match SyncIncoming::decode(data)? {
-            SyncIncoming::Poll(poll) => self.answer_poll(peer, poll, cx, out),
+            SyncIncoming::Poll(poll) => self.answer_poll(peer, poll, now, cx, out),
             SyncIncoming::Hello(SyncHello::Subscribe(sub)) => {
                 Ok(self.accept_hello_subscribe(peer, &sub, now, cx))
             }
@@ -960,6 +966,7 @@ where
         &mut self,
         peer: A,
         poll: PollIncoming,
+        now: T,
         cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
         out: &mut [u8],
     ) -> Result<Inbound, SyncerError> {
@@ -980,6 +987,7 @@ where
             self.schedule.reset_push_stream(graph_id, &peer);
         }
         let seq = self.next_seq();
+        self.replies.retain(|session| !idle_past(session, now));
         let Ok(session) = self.replies.get_or_insert(graph_id, &peer) else {
             // No room to answer: the requester backs off and asks again.
             let len = SyncResponder::refuse(poll.session_id(), out)?;
@@ -992,20 +1000,22 @@ where
             self.replies.remove(graph_id, &peer);
             return Err(err.into());
         }
-        self.send_reply(graph_id, &peer, cx, out)
+        self.send_reply(graph_id, &peer, now, cx, out)
     }
 
     /// Encodes the next reply of the poll `more` names into `out`, after
     /// [`Inbound::Reply`] said more follow. Send it on the same connection
     /// as the earlier replies; while it says more follow, call again.
     ///
-    /// A poll whose answer ended, or was replaced by a later poll from the
-    /// same peer, is [`IgnoreReason::StaleToken`]: stop sending. An error
-    /// ends the answer.
+    /// A poll whose answer ended, was replaced by a later poll from the
+    /// same peer, or waited longer than [`LimitsBuilder::reply_timeout`]
+    /// since its last reply, is [`IgnoreReason::StaleToken`]: stop sending.
+    /// An error ends the answer.
     pub fn next_reply<PS, SP, K, R, MS>(
         &mut self,
         peer: &A,
         more: MoreReplies,
+        now: T,
         cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
         out: &mut [u8],
     ) -> Result<Inbound, SyncerError>
@@ -1015,14 +1025,17 @@ where
         R: Csprng,
     {
         let MoreReplies { graph_id, seq } = more;
-        if self
-            .replies
-            .get_mut(graph_id, peer)
-            .is_none_or(|session| session.seq != seq)
-        {
+        let Some(session) = self.replies.get_mut(graph_id, peer) else {
+            return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
+        };
+        if session.seq != seq {
             return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
         }
-        self.send_reply(graph_id, peer, cx, out)
+        if idle_past(session, now) {
+            self.replies.remove(graph_id, peer);
+            return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
+        }
+        self.send_reply(graph_id, peer, now, cx, out)
     }
 
     /// Ends the answer `more` names without sending the rest, as when the
@@ -1046,6 +1059,7 @@ where
         &mut self,
         graph_id: GraphId,
         peer: &A,
+        now: T,
         cx: &mut SyncContext<'_, PS, SP, K, R, MS>,
         out: &mut [u8],
     ) -> Result<Inbound, SyncerError>
@@ -1054,9 +1068,11 @@ where
         SP: StorageProvider,
         R: Csprng,
     {
+        let idle_at = self.reply_deadline(now);
         let Some(session) = self.replies.get_mut(graph_id, peer) else {
             return Ok(Inbound::Ignored(IgnoreReason::StaleToken));
         };
+        session.idle_at = idle_at;
         let result = match self.schedule.cache_or_insert(graph_id, peer) {
             Ok(cache) => session.responder.poll(
                 out,

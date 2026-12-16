@@ -2,7 +2,7 @@
 
 use alloc::collections::BTreeMap;
 
-use super::OutOfSlots;
+use super::{OutOfSlots, SyncInstant};
 use crate::{storage::GraphId, sync::SyncResponder};
 
 /// A poll being answered for one peer-graph pair: an entry in the
@@ -13,15 +13,18 @@ use crate::{storage::GraphId, sync::SyncResponder};
 /// construct empty sessions ([`new`](Self::new)) and key them by
 /// [`graph_id`](Self::graph_id) and [`peer`](Self::peer).
 #[derive(Debug)]
-pub struct ReplySession<A> {
+pub struct ReplySession<A, T> {
     graph_id: GraphId,
     peer: A,
     /// Tells this session's replies from those of a poll that replaced it.
     pub(crate) seq: u32,
     pub(crate) responder: SyncResponder,
+    /// When the answer is abandoned if its next reply has not been asked
+    /// for; `None` if never.
+    pub(crate) idle_at: Option<T>,
 }
 
-impl<A> ReplySession<A> {
+impl<A, T> ReplySession<A, T> {
     /// Creates an empty session for `(graph_id, peer)`, which is what
     /// [`ReplySessions::get_or_insert`] implementations insert on a miss.
     #[must_use]
@@ -31,6 +34,7 @@ impl<A> ReplySession<A> {
             peer,
             seq: 0,
             responder: SyncResponder::new(),
+            idle_at: None,
         }
     }
 
@@ -59,13 +63,15 @@ impl<A> ReplySession<A> {
 pub trait ReplySessions {
     /// Identifies a peer.
     type Peer: Clone + Eq;
+    /// The caller's clock.
+    type Instant: SyncInstant;
 
     /// Returns the session for `(graph_id, peer)` mutably, if present.
     fn get_mut(
         &mut self,
         graph_id: GraphId,
         peer: &Self::Peer,
-    ) -> Option<&mut ReplySession<Self::Peer>>;
+    ) -> Option<&mut ReplySession<Self::Peer, Self::Instant>>;
 
     /// Returns the session for `(graph_id, peer)`, inserting an empty one
     /// ([`ReplySession::new`]) if absent.
@@ -73,17 +79,17 @@ pub trait ReplySessions {
         &mut self,
         graph_id: GraphId,
         peer: &Self::Peer,
-    ) -> Result<&mut ReplySession<Self::Peer>, OutOfSlots>;
+    ) -> Result<&mut ReplySession<Self::Peer, Self::Instant>, OutOfSlots>;
 
     /// Removes the session for `(graph_id, peer)`, if present.
     fn remove(&mut self, graph_id: GraphId, peer: &Self::Peer);
 
     /// Removes the sessions for which `f` returns `false`.
-    fn retain(&mut self, f: impl FnMut(&ReplySession<Self::Peer>) -> bool);
+    fn retain(&mut self, f: impl FnMut(&ReplySession<Self::Peer, Self::Instant>) -> bool);
 }
 
 /// Locates `(graph_id, peer)` in a slice of sessions by linear scan.
-fn search<A: Eq>(sessions: &[ReplySession<A>], graph_id: GraphId, peer: &A) -> Option<usize> {
+fn search<A: Eq, T>(sessions: &[ReplySession<A, T>], graph_id: GraphId, peer: &A) -> Option<usize> {
     sessions
         .iter()
         .position(|s| s.graph_id == graph_id && s.peer == *peer)
@@ -95,11 +101,11 @@ fn search<A: Eq>(sessions: &[ReplySession<A>], graph_id: GraphId, peer: &A) -> O
 ///
 /// When full, a poll from a pair without a session is refused.
 #[derive(Debug)]
-pub struct FixedReplySessions<A, const N: usize> {
-    sessions: heapless::Vec<ReplySession<A>, N>,
+pub struct FixedReplySessions<A, T, const N: usize> {
+    sessions: heapless::Vec<ReplySession<A, T>, N>,
 }
 
-impl<A, const N: usize> FixedReplySessions<A, N> {
+impl<A, T, const N: usize> FixedReplySessions<A, T, N> {
     /// Creates an empty table.
     #[must_use]
     pub const fn new() -> Self {
@@ -109,16 +115,17 @@ impl<A, const N: usize> FixedReplySessions<A, N> {
     }
 }
 
-impl<A, const N: usize> Default for FixedReplySessions<A, N> {
+impl<A, T, const N: usize> Default for FixedReplySessions<A, T, N> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: Clone + Eq, const N: usize> ReplySessions for FixedReplySessions<A, N> {
+impl<A: Clone + Eq, T: SyncInstant, const N: usize> ReplySessions for FixedReplySessions<A, T, N> {
     type Peer = A;
+    type Instant = T;
 
-    fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut ReplySession<A>> {
+    fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut ReplySession<A, T>> {
         let at = search(&self.sessions, graph_id, peer)?;
         self.sessions.get_mut(at)
     }
@@ -127,7 +134,7 @@ impl<A: Clone + Eq, const N: usize> ReplySessions for FixedReplySessions<A, N> {
         &mut self,
         graph_id: GraphId,
         peer: &A,
-    ) -> Result<&mut ReplySession<A>, OutOfSlots> {
+    ) -> Result<&mut ReplySession<A, T>, OutOfSlots> {
         if let Some(at) = search(&self.sessions, graph_id, peer) {
             return self.sessions.get_mut(at).ok_or(OutOfSlots);
         }
@@ -143,21 +150,21 @@ impl<A: Clone + Eq, const N: usize> ReplySessions for FixedReplySessions<A, N> {
         }
     }
 
-    fn retain(&mut self, f: impl FnMut(&ReplySession<A>) -> bool) {
+    fn retain(&mut self, f: impl FnMut(&ReplySession<A, T>) -> bool) {
         self.sessions.retain(f);
     }
 }
 
 /// [`ReplySessions`] that grow on demand (requires `alloc`), the default
 /// storage; never [`OutOfSlots`]. A session exists only while a poll for
-/// a graph we hold is being answered, so the table is bounded by peers ×
-/// held graphs.
+/// a graph we hold is being answered, and an answer left idle for the
+/// reply timeout is dropped.
 #[derive(Debug)]
-pub struct HeapReplySessions<A> {
-    sessions: BTreeMap<(GraphId, A), ReplySession<A>>,
+pub struct HeapReplySessions<A, T> {
+    sessions: BTreeMap<(GraphId, A), ReplySession<A, T>>,
 }
 
-impl<A> HeapReplySessions<A> {
+impl<A, T> HeapReplySessions<A, T> {
     /// Creates an empty table.
     #[must_use]
     pub const fn new() -> Self {
@@ -167,16 +174,17 @@ impl<A> HeapReplySessions<A> {
     }
 }
 
-impl<A> Default for HeapReplySessions<A> {
+impl<A, T> Default for HeapReplySessions<A, T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: Clone + Ord> ReplySessions for HeapReplySessions<A> {
+impl<A: Clone + Ord, T: SyncInstant> ReplySessions for HeapReplySessions<A, T> {
     type Peer = A;
+    type Instant = T;
 
-    fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut ReplySession<A>> {
+    fn get_mut(&mut self, graph_id: GraphId, peer: &A) -> Option<&mut ReplySession<A, T>> {
         self.sessions.get_mut(&(graph_id, peer.clone()))
     }
 
@@ -184,7 +192,7 @@ impl<A: Clone + Ord> ReplySessions for HeapReplySessions<A> {
         &mut self,
         graph_id: GraphId,
         peer: &A,
-    ) -> Result<&mut ReplySession<A>, OutOfSlots> {
+    ) -> Result<&mut ReplySession<A, T>, OutOfSlots> {
         Ok(self
             .sessions
             .entry((graph_id, peer.clone()))
@@ -195,7 +203,7 @@ impl<A: Clone + Ord> ReplySessions for HeapReplySessions<A> {
         self.sessions.remove(&(graph_id, peer.clone()));
     }
 
-    fn retain(&mut self, mut f: impl FnMut(&ReplySession<A>) -> bool) {
+    fn retain(&mut self, mut f: impl FnMut(&ReplySession<A, T>) -> bool) {
         self.sessions.retain(|_, session| f(session));
     }
 }
@@ -203,13 +211,14 @@ impl<A: Clone + Ord> ReplySessions for HeapReplySessions<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::syncer::Ticks;
 
     fn graph(n: u8) -> GraphId {
         GraphId::from_bytes([n; 32])
     }
 
     /// The contract every implementation keeps.
-    fn exercise(sessions: &mut impl ReplySessions<Peer = u8>) {
+    fn exercise(sessions: &mut impl ReplySessions<Peer = u8, Instant = Ticks>) {
         let s = sessions.get_or_insert(graph(1), &1).expect("room");
         s.seq = 7;
         assert_eq!((s.graph_id(), *s.peer()), (graph(1), 1));
@@ -237,12 +246,12 @@ mod tests {
 
     #[test]
     fn fixed_sessions_keep_the_contract() {
-        exercise(&mut FixedReplySessions::<u8, 2>::new());
+        exercise(&mut FixedReplySessions::<u8, Ticks, 2>::new());
     }
 
     #[test]
     fn fixed_sessions_refuse_when_full() {
-        let mut sessions = FixedReplySessions::<u8, 1>::new();
+        let mut sessions = FixedReplySessions::<u8, Ticks, 1>::new();
         sessions.get_or_insert(graph(1), &1).expect("room");
         assert_eq!(
             sessions.get_or_insert(graph(1), &2).map(|_| ()),

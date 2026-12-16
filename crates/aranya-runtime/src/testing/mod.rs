@@ -148,7 +148,7 @@ where
                 break;
             };
             let cx = &mut context(response_client, sink, buffers);
-            inbound = response_syncer.next_reply(&requester, more, cx, &mut reply)?;
+            inbound = response_syncer.next_reply(&requester, more, now, cx, &mut reply)?;
         }
     }
     // Leave nothing due, so a pull cut short by `max_exchanges` does not
@@ -236,7 +236,7 @@ where
                         break;
                     };
                     let cx = &mut context(&mut peer_client, sink, buffers);
-                    inbound = peer_syncer.next_reply(id, more, cx, &mut reply)?;
+                    inbound = peer_syncer.next_reply(id, more, now, cx, &mut reply)?;
                 }
             }
         }

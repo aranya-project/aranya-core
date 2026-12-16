@@ -277,7 +277,7 @@ where
         };
         Ok(self
             .poller
-            .next_reply(&peer_address, more, &mut cx, target)?)
+            .next_reply(&peer_address, more, Instant::now(), &mut cx, target)?)
     }
 
     /// Ends `peer_address`'s poll answer that `more` names without sending

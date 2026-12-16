@@ -258,6 +258,7 @@ fn sync_graphs(
             inbound = source_syncer.next_reply(
                 &"dest",
                 more,
+                Instant::now(),
                 &mut SyncContext {
                     client: source,
                     sink,
