@@ -353,7 +353,12 @@ fn answer_with_fresh_cache<PS: PolicyStore, SP: StorageProvider, K, R: Csprng, M
 ///     while let Some((peer, conn, frame)) = transport.try_recv() {
 ///         let mut inbound = syncer.handle_incoming(peer, frame, now, &mut cx, out)?;
 ///         while let Inbound::Reply { len, more } = inbound {
-///             conn.reply(&out[..len])?;
+///             if let Err(err) = conn.reply(&out[..len]) {
+///                 if let Some(more) = more {
+///                     syncer.abandon_reply(&peer, more);
+///                 }
+///                 return Err(err);
+///             }
 ///             let Some(more) = more else { break };
 ///             inbound = syncer.next_reply(&peer, more, now, &mut cx, out)?;
 ///         }
