@@ -226,6 +226,26 @@ command GetCounter with BaseEphemeral {
 }
 ```
 
+## Finalize Command
+
+```policy
+base[finalize] BaseFinalize {
+    get_key(device_id: id) option[bytes] {
+        return match query DeviceSignPubKey[device_id] {
+            Some(f) => Some(f.key)
+            None => None
+        }
+    }
+}
+
+command Finalize with BaseFinalize {
+    policy() {
+        finish { }
+    }
+}
+```
+
+
 ## Actions
 
 ```policy
@@ -247,5 +267,9 @@ action[basic] increment_counter(name: int, amount: int) {
 
 action[ephemeral] get_counter(name: int) {
     publish GetCounter { name }
+}
+
+action[finalize] do_finalize() {
+    publish Finalize {}
 }
 ```

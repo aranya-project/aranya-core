@@ -32,7 +32,9 @@ use aranya_policy_vm::ffi::FfiModule as _;
 #[allow(dead_code)]
 mod policy;
 
-use policy::{Effect, PublicKeys, add_device, increment_counter, initialize, set_counter};
+use policy::{
+    Effect, PublicKeys, add_device, do_finalize, increment_counter, initialize, set_counter,
+};
 
 // ---------------------------------------------------------------------------
 // Type Aliases
@@ -171,8 +173,8 @@ fn create_policy_store(
     Ok(VmPolicyStore::new(byte_store, eng, ffis))
 }
 
-fn compile_policy() -> Result<Vec<u8>> {
-    let ast = parse_policy_document(POLICY_SOURCE).context("parse policy document")?;
+fn compile_policy(src: &str) -> Result<Vec<u8>> {
+    let ast = parse_policy_document(src).context("parse policy document")?;
     let module = Compiler::new(&ast)
         .ffi_modules(&[
             DeviceFfi::SCHEMA,
@@ -309,7 +311,7 @@ fn main() -> Result<()> {
     println!("\n== Device A: Create Team ==");
     println!("\nStep 3: Compiling policy for Device A...");
     let seal_ctx_a = dev_a.seal_ctx()?;
-    let policy_module = compile_policy()?;
+    let policy_module = compile_policy(POLICY_SOURCE)?;
     let policy_store_a =
         create_policy_store(byte_store_a, seal_ctx_a.author, dev_a.engine, dev_a.store)?;
     let mut cs_a = ClientState::new(policy_store_a, provider_a, Some(seal_ctx_a));
@@ -369,9 +371,22 @@ fn main() -> Result<()> {
         .context("Device B increment_counter")?;
     sink.drain_and_print("Device B / increment_counter");
 
-    // Step 11: Sync B -> A
+    println!("\nStep 11: Device A upgrades policy...");
+    let upgraded_policy = compile_policy(&POLICY_SOURCE.replace(" add(", " sub("))?;
+    do_finalize().with_action(|action| {
+        cs_a.finalize(
+            graph_id,
+            &mut sink,
+            action,
+            &upgraded_policy,
+            &mut rt_buffers,
+            make_spill,
+        )
+    })?;
+
+    // Step 12: Sync B -> A
     println!("\n== Sync: B -> A ==");
-    println!("\nStep 11: Syncing B -> A...");
+    println!("\nStep 12: Syncing B -> A...");
     sync_graphs(graph_id, &mut cs_b, &mut cs_a, &mut sink, &storage_root)?;
     sink.drain_and_print("Device A / sync from B");
 

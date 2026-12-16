@@ -19,6 +19,8 @@ pub enum Basic {}
 #[derive(Debug)]
 pub enum Ephemeral {}
 #[derive(Debug)]
+pub enum Finalize {}
+#[derive(Debug)]
 pub enum Init {}
 /// PublicKeys policy struct.
 #[value]
@@ -74,6 +76,10 @@ pub enum BasicAction {
 pub enum EphemeralAction {
     get_counter(get_counter),
 }
+#[actions(interface = Finalize)]
+pub enum FinalizeAction {
+    do_finalize(do_finalize),
+}
 #[actions(interface = Init)]
 pub enum InitAction {
     initialize(initialize),
@@ -106,3 +112,6 @@ pub struct increment_counter {
 pub struct get_counter {
     pub name: i64,
 }
+/// do_finalize policy action.
+#[action(interface = Finalize)]
+pub struct do_finalize {}
