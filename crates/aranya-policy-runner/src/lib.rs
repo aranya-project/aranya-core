@@ -333,25 +333,24 @@ impl PolicyRunner {
                     name: action_ident,
                     args: Cow::Borrowed(&schedule.preamble_values),
                 };
-                sink.begin();
-                tracing::debug!("Calling run schedule item {i}");
-                vm_policy
-                    .call_action(
-                        action,
-                        &mut perspective,
-                        &mut sink,
-                        // TODO(jdygert): How should the policy runner manage keys?
-                        &SealCtx {
-                            author: DeviceId::default(),
-                            key: SigningKey::new(aranya_crypto::Rng),
-                        },
-                        FlavorCtx::Basic,
-                    )
-                    .inspect_err(|e| {
-                        tracing::error!("VM Policy Error: {e}");
-                        sink.rollback();
-                    })?;
-                sink.commit();
+                sink.with(|sink| {
+                    tracing::debug!("Calling run schedule item {i}");
+                    vm_policy
+                        .call_action(
+                            action,
+                            &mut perspective,
+                            sink,
+                            // TODO(jdygert): How should the policy runner manage keys?
+                            &SealCtx {
+                                author: DeviceId::default(),
+                                key: SigningKey::new(aranya_crypto::Rng),
+                            },
+                            FlavorCtx::Basic,
+                        )
+                        .inspect_err(|e| {
+                            tracing::error!("VM Policy Error: {e}");
+                        })
+                })?;
             }
         }
 
