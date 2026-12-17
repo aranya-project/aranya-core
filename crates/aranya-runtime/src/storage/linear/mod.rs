@@ -823,7 +823,9 @@ impl<F: Write> Storage for LinearStorage<F> {
                 perspective
                     .epoch
                     .increment()
-                    .assume("epoch doesn't overflow")?,
+                    // NB: if epochs end up being sent over the wire for truncation/fast-start we
+                    // will want to be careful here.
+                    .assume("epoch incremented by one per finalize command can't overflow u64")?,
             ),
         };
 
