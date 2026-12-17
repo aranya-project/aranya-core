@@ -1360,7 +1360,7 @@ mod tests {
             reply.addresses(),
             req_cache,
             &mut rt_buffers.traversal.primary,
-            &Rng,
+            Rng,
         )
         .expect("update_heads");
 
