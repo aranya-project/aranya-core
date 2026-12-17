@@ -141,6 +141,50 @@ pub const MAX_COMMAND_LENGTH: usize = mem_usage(400, 2048);
 #[bytecheck(crate = rkyv::bytecheck)]
 #[serde(transparent)]
 #[repr(transparent)]
+pub struct FinalizeEpoch(#[serde(with = "crate::util::u64_le_serde")] u64_le);
+
+impl FinalizeEpoch {
+    pub const ZERO: Self = Self::new(0);
+
+    pub const fn new(value: u64) -> Self {
+        Self(u64_le::from_native(value))
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0.to_native()
+    }
+
+    #[must_use]
+    pub fn increment(self) -> Option<Self> {
+        self.get().checked_add(1).map(Self::new)
+    }
+}
+
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Hash,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    rkyv::Portable,
+    rkyv::bytecheck::CheckBytes,
+    zerocopy::IntoBytes,
+    zerocopy::FromBytes,
+    zerocopy::Immutable,
+    zerocopy::KnownLayout,
+)]
+#[rkyv(as = Self)]
+#[bytecheck(crate = rkyv::bytecheck)]
+#[serde(transparent)]
+#[repr(transparent)]
 pub struct SegmentIndex(#[serde(with = "crate::util::u64_le_serde")] u64_le);
 
 impl fmt::Display for SegmentIndex {
@@ -591,7 +635,11 @@ pub trait Storage {
     }
 
     /// Writes the given perspective to a segment.
-    fn write(&mut self, perspective: Self::Perspective) -> Result<Self::Segment, StorageError>;
+    fn write(
+        &mut self,
+        perspective: Self::Perspective,
+        next_policy: Option<PolicyId>,
+    ) -> Result<Self::Segment, StorageError>;
 
     /// Writes the given fact perspective to a fact index.
     fn write_facts(
@@ -673,6 +721,12 @@ pub trait Segment {
 
     /// Returns the id for the policy used for this segment.
     fn policy(&self) -> PolicyId;
+
+    /// Returns the policy ID for a command following this segment.
+    fn next_policy(&self) -> PolicyId;
+
+    /// Returns the epoch for a command following this segment.
+    fn next_epoch(&self) -> FinalizeEpoch;
 
     /// Returns the prior locations for this segment.
     fn prior(&self) -> Prior<Location>;

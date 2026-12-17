@@ -1318,7 +1318,7 @@ impl<'a> CompileState<'a> {
         self.compile_function_like(
             params,
             None,
-            Span::empty(),
+            command.policy.span,
             &command.policy.body,
             Label::new(command.name.inner.clone(), LabelType::CommandPolicy),
             Callable::Policy(command.policy.span),

@@ -16,7 +16,10 @@ use alloc::{
 };
 use core::cell::RefCell;
 
-use aranya_crypto::Rng;
+use aranya_crypto::{
+    Rng,
+    id::{Id, IdTag},
+};
 use buggy::Bug;
 
 use crate::{
@@ -262,7 +265,7 @@ pub fn hash_for_testing_only(data: &[u8]) -> CmdId {
     Sha256::hash(data).into_array().0.into()
 }
 
-pub fn short_b58(id: CmdId) -> String {
+pub fn short_b58<Tag: IdTag>(id: Id<Tag>) -> String {
     #![allow(clippy::arithmetic_side_effects)]
     let b58 = id.to_string();
     let trimmed = b58.trim_start_matches('1');

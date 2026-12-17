@@ -5,6 +5,7 @@ use alloc::{
 use core::{marker::PhantomData, mem};
 
 use buggy::{BugExt as _, bug};
+use itertools::Itertools as _;
 use tracing::{error, instrument, warn};
 
 use super::braiding;
@@ -89,8 +90,24 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
     /// [`Self::session_heads`] reflect every accumulated command before
     /// committing (e.g. to advertise the frontier while syncing).
     pub fn flush(&mut self, storage: &mut SP::Storage) -> Result<(), ClientError> {
+        self.flush_impl(storage, None)
+    }
+
+    fn flush_with_upgrade(
+        &mut self,
+        storage: &mut SP::Storage,
+        next_policy: PolicyId,
+    ) -> Result<(), ClientError> {
+        self.flush_impl(storage, Some(next_policy))
+    }
+
+    fn flush_impl(
+        &mut self,
+        storage: &mut SP::Storage,
+        next_policy: Option<PolicyId>,
+    ) -> Result<(), ClientError> {
         if let Some(p) = Option::take(&mut self.perspective) {
-            let segment = storage.write(p)?;
+            let segment = storage.write(p, next_policy)?;
             for p in segment.prior_addresses() {
                 self.heads.remove(&p.id);
             }
@@ -160,10 +177,8 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             (HeadSet::single(head), facts)
         } else {
             // Multi-head: braid the heads into a merged fact index.
-            // TODO(multi-policy): if heads can have differing policies, fold choose_policy
-            // over the head set instead of taking head 0's policy.
             let head_locs: Vec<Location> = heads.iter().map(|h| h.location()).collect();
-            let policy_id = storage.get_segment(head_locs[0])?.policy();
+            let policy_id = choose_policy(storage, head_locs.iter().copied())?;
             let policy = policy_store.get_policy(policy_id)?;
             let (facts, lca) = evaluate_braid::<_, PS, F, MS>(
                 storage,
@@ -313,7 +328,19 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
                 return Err(e.into());
             }
         };
+
+        let next_policy_id = command
+            .policy()
+            .map(|p| policy_store.add_policy(p))
+            .transpose()?;
+
         perspective.add_command(command, priority)?;
+
+        if let Some(next_policy) = next_policy_id {
+            // Must start new segment after policy upgrade.
+            self.flush_with_upgrade(storage, next_policy)?;
+        }
+
         sink.commit();
 
         Ok(())
@@ -356,7 +383,8 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             return Err(InvalidMerge::SequentialParents.into());
         }
 
-        let (policy, policy_id) = choose_policy(storage, policy_store, left_loc, right_loc)?;
+        let policy_id = choose_policy(storage, [left_loc, right_loc])?;
+        let policy = policy_store.get_policy(policy_id)?;
 
         // Braid commands from left and right into an ordered sequence.
         let (braid, last_common_ancestor) = evaluate_braid::<_, PS, F, MS>(
@@ -644,8 +672,8 @@ where
     // would only duplicate what `commit` delivered.
     let mut null = NullSink;
     let merged = fold_merge_pairs(heads.iter(), |mut left, mut right| {
-        let (policy, policy_id) =
-            choose_policy(storage, policy_store, left.location(), right.location())?;
+        let policy_id = choose_policy(storage, [left.location(), right.location()])?;
+        let policy = policy_store.get_policy(policy_id)?;
 
         let mut buf = [0u8; MAX_COMMAND_LENGTH];
         let merge_ids =
@@ -673,7 +701,7 @@ where
             braid,
         )?;
         perspective.add_command(&command, Priority::Merge)?;
-        let segment = storage.write(perspective)?;
+        let segment = storage.write(perspective, None)?;
         let loc = segment.head_location()?;
         Ok(LocatedAddress {
             id: segment.head_id(),
@@ -712,30 +740,21 @@ where
     })
 }
 
-/// Select the policy from two locations with the greatest serial value.
-fn choose_policy<PS: PolicyStore>(
+/// Gets the most recent policy over a set of locations.
+fn choose_policy(
     storage: &impl Storage,
-    policy_store: &mut PS,
-    left: Location,
-    right: Location,
-) -> Result<(PS::Policy, PolicyId), ClientError> {
-    let left = get_policy(storage, policy_store, left)?;
-    let right = get_policy(storage, policy_store, right)?;
-    if left.1 != right.1 {
-        bug!("merging different policies, should be unreachable?");
-    }
-    Ok(left)
-}
-
-fn get_policy<PS: PolicyStore>(
-    storage: &impl Storage,
-    policy_store: &mut PS,
-    location: Location,
-) -> Result<(PS::Policy, PolicyId), ClientError> {
-    let segment = storage.get_segment(location)?;
-    let policy_id = segment.policy();
-    let policy = policy_store.get_policy(policy_id)?;
-    Ok((policy, policy_id))
+    locations: impl IntoIterator<Item = Location>,
+) -> Result<PolicyId, ClientError> {
+    let (_epoch, policy_id) = locations
+        .into_iter()
+        .map(|loc| {
+            storage
+                .get_segment(loc)
+                .map(|seg| (seg.next_epoch(), seg.next_policy()))
+        })
+        .process_results(|iter| iter.max_by_key(|&(epoch, _)| epoch))?
+        .assume("choose_policy given at least one location")?;
+    Ok(policy_id)
 }
 
 #[cfg(test)]
@@ -760,13 +779,16 @@ mod test {
     /// command to a fact named `b"seq"`. At each point in the graph, the value
     /// of this fact should be equal to the ids in braid order of all facts up
     /// to that point.
-    struct SeqPolicy;
+    struct SeqPolicy {
+        fact_prefix: String,
+    }
 
     /// Name prefix marking finalize commands, mirroring the "q" quiet
     /// convention: [`SeqPolicy`] derives priorities from the command data
     /// (its name), so finalize-ness must be spelled in the name. A plain
     /// "f" stays a basic command.
     const FINALIZE_PREFIX: &[u8] = b"fff";
+    const UPGRADE_PREFIX: &[u8] = b"uuu";
 
     struct SeqCommand {
         id: CmdId,
@@ -780,12 +802,20 @@ mod test {
         type Policy = SeqPolicy;
         type Effect = Never;
 
-        fn add_policy(&mut self, _policy: &[u8]) -> Result<PolicyId, PolicyStoreError> {
-            Ok(PolicyId::default())
+        fn add_policy(&mut self, policy: &[u8]) -> Result<PolicyId, PolicyStoreError> {
+            if policy.is_empty() {
+                return Ok(PolicyId::default());
+            }
+            PolicyId::decode(policy).map_err(|_| PolicyStoreError::InvalidPolicy)
         }
 
-        fn get_policy(&mut self, _id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
-            Ok(SeqPolicy)
+        fn get_policy(&mut self, id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
+            let fact_prefix = if id == PolicyId::default() {
+                String::new()
+            } else {
+                short_b58(id)
+            };
+            Ok(SeqPolicy { fact_prefix })
         }
     }
 
@@ -808,6 +838,7 @@ mod test {
             );
 
             let data = command.bytes();
+            let fact_prefix = self.fact_prefix.as_bytes();
 
             // (q)uiet commmands do nothing to allow us to test commands which
             // do not modify facts.
@@ -818,8 +849,8 @@ mod test {
                     .expect("can query")
                     .as_deref()
                 {
-                    Some(seq) => [seq, b":", data].concat().into(),
-                    None => data.into(),
+                    Some(seq) => [seq, b":", fact_prefix, data].concat().into(),
+                    None => [fact_prefix, data].concat().into(),
                 };
                 facts
                     .insert("seq".into(), Keys::default(), value)
@@ -828,7 +859,11 @@ mod test {
 
             Ok(match command.parent() {
                 Prior::None => Priority::Init,
-                Prior::Single(_) if data.starts_with(FINALIZE_PREFIX) => Priority::Finalize,
+                Prior::Single(_)
+                    if data.starts_with(FINALIZE_PREFIX) || data.starts_with(UPGRADE_PREFIX) =>
+                {
+                    Priority::Finalize
+                }
                 // Use the last byte of the ID as priority, just so we can
                 // properly see the effects of braiding.
                 Prior::Single(_) => {
@@ -891,12 +926,13 @@ mod test {
         }
 
         fn policy(&self) -> Option<&[u8]> {
-            // We don't actually need any policy bytes, but the
-            // transaction/storage requires it on init commands.
-            match self.prior {
-                Prior::None => Some(b""),
-                _ => None,
+            if matches!(self.prior, Prior::None) {
+                return Some(b"");
             }
+            if let Some(rest) = self.data.as_bytes().strip_prefix(UPGRADE_PREFIX) {
+                return Some(rest);
+            }
+            None
         }
 
         fn bytes(&self) -> &[u8] {
@@ -1021,18 +1057,12 @@ mod test {
         }
 
         pub fn flush(&mut self) {
-            if let Some(p) = Option::take(&mut self.trx.perspective) {
-                let seg = self
-                    .client
-                    .provider
-                    .get_storage(self.trx.graph_id)
-                    .unwrap()
-                    .write(p)
-                    .unwrap();
-                self.trx
-                    .heads
-                    .insert(seg.head_id(), seg.head_location().unwrap());
-            }
+            let storage = self
+                .client
+                .provider()
+                .get_storage(self.trx.graph_id)
+                .unwrap();
+            self.trx.flush(storage).unwrap();
         }
 
         pub fn commit(&mut self) -> Result<(), ClientError> {
@@ -1341,6 +1371,33 @@ mod test {
         };
         let err = gb.commit().expect_err("merge should fail");
         assert_matches!(err, ClientError::ParallelFinalize);
+    }
+
+    #[test]
+    fn test_policy_upgrade() {
+        let mut gb = graph! {
+            ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+            "i";
+            "i" < "a";
+            "i" < "b";
+            "i" < "x1" "uuu2";
+            "uuu2" < "c";
+            "uuu2" < "d";
+            "uuu2" < "e";
+            "d" "e" < "m" "x2" "uuu3";
+            "uuu3" < "f";
+            "uuu3" < "g";
+            commit;
+        };
+
+        let g = gb.client.provider.get_storage(mkid("i")).unwrap();
+
+        #[cfg(feature = "graphviz")]
+        graphviz::dot(g, "policy_upgrade");
+
+        let seq = lookup(g, "seq").unwrap();
+        let seq = std::str::from_utf8(&seq).unwrap();
+        assert_eq!(seq, "i:x1:uuu2:2e:2d:2x2:2uuu3:3g:3f:3c:3b:3a");
     }
 
     /// Priorities are derived at ingest — structurally for merge and init

@@ -357,7 +357,8 @@ impl PolicyRunner {
 
         if let Some(storage) = storage {
             // Storage already exists, commit the new segment as the sole head.
-            let segment = storage.write(perspective)?;
+            // TODO: Support policy upgrades in policy runner?
+            let segment = storage.write(perspective, None)?;
             let new_head = LocatedAddress {
                 id: segment.head_id(),
                 segment: segment.index(),
