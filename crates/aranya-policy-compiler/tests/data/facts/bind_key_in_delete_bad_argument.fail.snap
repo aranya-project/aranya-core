@@ -1,4 +1,4 @@
 error: bad argument
   |
-6 |             delete F[i:?]
+6 |             delete F[i:?];
   |                        ^ Cannot delete fact with wildcard keys

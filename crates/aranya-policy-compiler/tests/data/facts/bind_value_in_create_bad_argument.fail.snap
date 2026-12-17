@@ -1,4 +1,4 @@
 error: bad argument
   |
-7 |             create F[i:1] => {s:?}
+7 |             create F[i:1] => {s:?};
   |                                 ^ Cannot create fact with bind values

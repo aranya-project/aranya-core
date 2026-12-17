@@ -1,5 +1,5 @@
-use test
+use test;
 
 function test() int {
-    return 0
+    return 0;
 }

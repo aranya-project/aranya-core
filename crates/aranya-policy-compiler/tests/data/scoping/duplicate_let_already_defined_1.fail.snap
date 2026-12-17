@@ -1,6 +1,6 @@
 error: the name `x` is defined multiple times
   |
-2 |     let x = 3
+2 |     let x = 3;
   |         - defined as variable `x` previously
-3 |     let x = 4
+3 |     let x = 4;
   |         ^ re-defined as variable `x` here

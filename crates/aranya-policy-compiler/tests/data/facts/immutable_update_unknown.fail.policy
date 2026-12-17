@@ -3,7 +3,7 @@ command test with StubBase {
     fields {}
     policy(this) {
         finish {
-            update Foo[i: 1]=>{a: 1} to {a: 0}
+            update Foo[i: 1]=>{a: 1} to {a: 0};
         }
     }
 }

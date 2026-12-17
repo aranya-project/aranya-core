@@ -1,7 +1,7 @@
 error: the name `x` is defined multiple times
   |
-2 |     let x = 4
+2 |     let x = 4;
   |         - defined as variable `x` previously
 ...
-6 |         let x = 4
+6 |         let x = 4;
   |             ^ re-defined as variable `x` here

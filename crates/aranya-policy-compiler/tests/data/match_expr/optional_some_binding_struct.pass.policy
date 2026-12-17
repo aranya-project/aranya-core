@@ -4,5 +4,5 @@ function f(o: option[struct Foo]) struct Foo {
     return match o {
         Some(foo) => foo
         None => Foo { x: 0 }
-    }
+    };
 }

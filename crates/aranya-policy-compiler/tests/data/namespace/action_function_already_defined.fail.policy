@@ -1,5 +1,5 @@
 function f(n: int) int {
-    return n
+    return n;
 }
 
 // same name as function
