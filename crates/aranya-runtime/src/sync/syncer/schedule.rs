@@ -10,12 +10,14 @@
 use core::time::Duration;
 
 use super::{
-    HelloConfig, Limits, OutOfSlots, PeerConfig, SyncInstant, SyncSlot, SyncSlots,
-    slots::{ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight},
+    HelloConfig, Limits, OutOfSlots, PeerConfig, PushConfig, SyncInstant, SyncSlot, SyncSlots,
+    slots::{
+        ChangeGate, DueKind, HelloRequest, HelloSubscriber, Inflight, PushRequest, PushSubscriber,
+    },
 };
 use crate::{
     storage::GraphId,
-    sync::{PeerCache, SyncRequester},
+    sync::{PeerCache, SyncRequester, responder::PushStream},
 };
 
 /// A message that is due: the syncer should encode and emit it.
@@ -37,10 +39,16 @@ pub(crate) enum Action {
     HelloSubscribe(HelloConfig),
     /// Our hello unsubscribe.
     HelloUnsubscribe,
+    /// A push to a subscriber.
+    Push,
+    /// Our push subscribe, first or renewal.
+    PushSubscribe(PushConfig),
+    /// Our push unsubscribe.
+    PushUnsubscribe,
 }
 
-/// A remote hello subscribe was refused: the subscriber cap or the slots
-/// are full.
+/// A remote hello or push subscribe was refused: the subscriber cap or the
+/// slots are full.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SubscriberLimitReached;
 
@@ -271,6 +279,145 @@ impl<S: SyncSlots> Schedule<S> {
             .is_some_and(|slot| slot.config.sync_on_hello)
     }
 
+    // ---- push: our subscriptions ------------------------------------------
+
+    /// Subscribes to `peer`'s pushes; the first `Subscribe` is due now and
+    /// is renewed at half the lease.
+    pub(crate) fn push_subscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        cfg: PushConfig,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        let cfg = PushConfig {
+            duration: self.limits.push_lease(cfg.duration),
+            ..cfg
+        };
+        self.slots.get_or_insert(graph_id, peer)?.push_req = Some(PushRequest::Active {
+            cfg,
+            renew_at: Some(now),
+        });
+        Ok(())
+    }
+
+    /// Cancels our push subscription with `peer`; one `Unsubscribe` is due
+    /// now, even if none was tracked.
+    pub(crate) fn push_unsubscribe(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        now: S::Instant,
+    ) -> Result<(), OutOfSlots> {
+        self.slots.get_or_insert(graph_id, peer)?.push_req = Some(PushRequest::Cancel { due: now });
+        Ok(())
+    }
+
+    /// A push subscribe failed; it is retried after the initial backoff.
+    pub(crate) fn push_subscribe_failed(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+        now: S::Instant,
+    ) {
+        let limits = self.limits;
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(PushRequest::Active { cfg, renew_at }) = &mut slot.push_req
+        {
+            let retry = limits.backoff(1, Some(limits.renew_period(cfg.duration)));
+            *renew_at = now.checked_add_duration(retry);
+        }
+    }
+
+    /// Whether we asked `peer` to push `graph_id` to us and have not
+    /// cancelled it.
+    pub(crate) fn accepts_pushes_from(&self, graph_id: GraphId, peer: &S::Peer) -> bool {
+        self.slot(graph_id, peer)
+            .is_some_and(|slot| matches!(slot.push_req, Some(PushRequest::Active { .. })))
+    }
+
+    // ---- push: peers subscribed to us ------------------------------------
+
+    /// Subscribes `peer` to our pushes, replacing any earlier subscription
+    /// and what was pushed under it. A push is due now, so the subscriber
+    /// catches up at once.
+    pub(crate) fn add_push_subscriber(
+        &mut self,
+        peer: &S::Peer,
+        graph_id: GraphId,
+        duration: Duration,
+        max_bytes: u64,
+        now: S::Instant,
+    ) -> Result<(), SubscriberLimitReached> {
+        let replacing = self
+            .slot(graph_id, peer)
+            .is_some_and(|slot| slot.push_sub.is_some());
+        if !replacing && self.live_push_subs(now) >= self.limits.max_push_subs {
+            return Err(SubscriberLimitReached);
+        }
+        let sub = PushSubscriber {
+            expires_at: now.checked_add_duration(self.limits.clamp_lifetime(duration)),
+            remaining: max_bytes,
+            next_push: Some(now),
+            stream: PushStream::new(),
+        };
+        let slot = self
+            .slots
+            .get_or_insert(graph_id, peer)
+            .map_err(|OutOfSlots| SubscriberLimitReached)?;
+        slot.push_sub = Some(sub);
+        Ok(())
+    }
+
+    /// Ends `peer`'s subscription to our pushes.
+    pub(crate) fn remove_push_subscriber(&mut self, peer: &S::Peer, graph_id: GraphId) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer) {
+            slot.push_sub = None;
+        }
+    }
+
+    /// Subscribers whose lease has not lapsed. A lapsed one keeps its role
+    /// until its timer fires, but no longer counts against the cap.
+    fn live_push_subs(&self, now: S::Instant) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| slot.push_sub.as_ref().is_some_and(|sub| !sub.lapsed(now)))
+            .count()
+    }
+
+    /// `peer`'s push subscription and the cache of what it confirmed
+    /// holding.
+    pub(crate) fn push_subscriber(
+        &mut self,
+        graph_id: GraphId,
+        peer: &S::Peer,
+    ) -> Option<(&PeerCache, &mut PushSubscriber<S::Instant>)> {
+        let slot = self.slots.get_mut(graph_id, peer)?;
+        Some((&slot.cache, slot.push_sub.as_mut()?))
+    }
+
+    /// Forgets what was pushed to `peer`: a push may have been lost, or
+    /// the peer confirmed what it holds.
+    pub(crate) fn reset_push_stream(&mut self, graph_id: GraphId, peer: &S::Peer) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(sub) = &mut slot.push_sub
+        {
+            sub.stream.reset();
+        }
+    }
+
+    /// A push to `peer` failed: what was pushed is forgotten, and nothing
+    /// more is pushed until the next change or renewal, so a subscriber
+    /// that cannot be reached is not retried in a loop.
+    pub(crate) fn push_failed(&mut self, graph_id: GraphId, peer: &S::Peer) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(sub) = &mut slot.push_sub
+        {
+            sub.stream.reset();
+            sub.next_push = None;
+        }
+    }
+
     // ---- hello: peers subscribed to us -----------------------------------
 
     /// Subscribes `peer` to our hellos, replacing any earlier subscription.
@@ -323,12 +470,16 @@ impl<S: SyncSlots> Schedule<S> {
             .count()
     }
 
-    /// `graph_id` changed: bring forward each subscriber's hello, to `now`
-    /// or to the end of its debounce. Repeating is idempotent.
+    /// `graph_id` changed: a push to each subscriber is due now, and each
+    /// hello subscriber's hello comes forward, to `now` or to the end of its
+    /// debounce. Repeating is idempotent.
     pub(crate) fn notify_local_change(&mut self, graph_id: GraphId, now: S::Instant) {
         for slot in self.slots.iter_mut() {
             if slot.graph_id() != graph_id {
                 continue;
+            }
+            if let Some(sub) = &mut slot.push_sub {
+                sub.next_push = Some(now);
             }
             if let Some(sub) = &mut slot.hello_sub {
                 let at = match sub.change_gate {
@@ -479,6 +630,26 @@ impl<S: SyncSlots> Schedule<S> {
             DueKind::HelloUnsubscribe => {
                 slot.hello_req = None;
                 Action::HelloUnsubscribe
+            }
+            DueKind::Push => {
+                let sub = slot.push_sub.as_mut()?;
+                if sub.lapsed(now) {
+                    slot.push_sub = None;
+                    return None;
+                }
+                sub.next_push = None;
+                Action::Push
+            }
+            DueKind::PushSubscribe => {
+                let Some(PushRequest::Active { cfg, renew_at, .. }) = &mut slot.push_req else {
+                    return None;
+                };
+                *renew_at = now.checked_add_duration(limits.renew_period(cfg.duration));
+                Action::PushSubscribe(*cfg)
+            }
+            DueKind::PushUnsubscribe => {
+                slot.push_req = None;
+                Action::PushUnsubscribe
             }
         };
         Some(Due {

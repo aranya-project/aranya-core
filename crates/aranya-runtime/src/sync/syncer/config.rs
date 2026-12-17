@@ -1,4 +1,4 @@
-//! Poll and hello configuration, and the syncer's limits.
+//! Poll, hello and push configuration, and the syncer's limits.
 
 use core::time::Duration;
 
@@ -49,12 +49,24 @@ pub struct HelloConfig {
     pub schedule_delay: Duration,
 }
 
+/// Parameters of a push subscription we request from a peer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PushConfig {
+    /// Lease length; renewed at half-life. Sent in whole seconds, at least
+    /// one.
+    pub duration: Duration,
+    /// Bytes the peer may push to us before the subscription ends. Each
+    /// renewal grants a fresh budget.
+    pub max_bytes: u64,
+}
+
 pub(crate) const DEFAULT_MIN_DELAY: Duration = Duration::from_secs(1);
 pub(crate) const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const DEFAULT_MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 pub(crate) const DEFAULT_MAX_ONE_SHOT_RETRIES: u8 = 3;
 pub(crate) const DEFAULT_MAX_INFLIGHT_POLLS: usize = 8;
 pub(crate) const DEFAULT_MAX_HELLO_SUBS: usize = 64;
+pub(crate) const DEFAULT_MAX_PUSH_SUBS: usize = 64;
 pub(crate) const DEFAULT_MAX_SUB_DURATION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Caps and clamps on syncer state.
@@ -74,6 +86,7 @@ pub struct Limits {
     pub(crate) max_one_shot_retries: u8,
     pub(crate) max_inflight_polls: usize,
     pub(crate) max_hello_subs: usize,
+    pub(crate) max_push_subs: usize,
     pub(crate) max_sub_duration: Duration,
 }
 
@@ -104,6 +117,13 @@ impl Limits {
     /// Caps a subscription lifetime at `max_sub_duration`.
     pub(crate) fn clamp_lifetime(&self, d: Duration) -> Duration {
         d.min(self.max_sub_duration)
+    }
+
+    /// The lease of a push subscription we request: capped like any
+    /// lifetime, then cut to the whole seconds the wire carries, at least
+    /// one.
+    pub(crate) fn push_lease(&self, d: Duration) -> Duration {
+        Duration::from_secs(self.clamp_lifetime(d).as_secs().max(1))
     }
 
     /// When to renew a subscription of `lifetime`: at half-life, floored at
@@ -143,6 +163,7 @@ impl Default for Limits {
             max_one_shot_retries: DEFAULT_MAX_ONE_SHOT_RETRIES,
             max_inflight_polls: DEFAULT_MAX_INFLIGHT_POLLS,
             max_hello_subs: DEFAULT_MAX_HELLO_SUBS,
+            max_push_subs: DEFAULT_MAX_PUSH_SUBS,
             max_sub_duration: DEFAULT_MAX_SUB_DURATION,
         }
     }
@@ -208,6 +229,14 @@ impl LimitsBuilder {
     #[must_use]
     pub fn max_hello_subs(mut self, n: usize) -> Self {
         self.limits.max_hello_subs = n;
+        self
+    }
+
+    /// Max peers subscribed to our pushes at once, across all graphs.
+    /// Further subscribes are refused. Default 64.
+    #[must_use]
+    pub fn max_push_subs(mut self, n: usize) -> Self {
+        self.limits.max_push_subs = n;
         self
     }
 

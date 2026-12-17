@@ -153,8 +153,8 @@ pub mod sync {
         COMMAND_RESPONSE_MAX, FixedSlots, HeapSlots, HelloConfig, HelloNotification,
         HelloSubscribe, HelloUnsubscribe, IgnoreReason, Inbound, Limits, LimitsBuilder,
         MAX_SYNC_MESSAGE_SIZE, OutOfSlots, Outbound, OutboundKind, PeerCache, PeerConfig,
-        PollIncoming, PushIncoming, SubscribeIncoming, SubscribeResponse, SyncCommand, SyncContext,
-        SyncError, SyncHeads, SyncHello, SyncIncoming, SyncInstant, SyncRequester, SyncResponder,
-        SyncSlot, SyncSlots, Syncer, SyncerError, Ticks, Token, UnsubscribeIncoming,
+        PollIncoming, PushConfig, PushIncoming, SubscribeIncoming, SubscribeResponse, SyncCommand,
+        SyncContext, SyncError, SyncHeads, SyncHello, SyncIncoming, SyncInstant, SyncRequester,
+        SyncResponder, SyncSlot, SyncSlots, Syncer, SyncerError, Ticks, Token, UnsubscribeIncoming,
     };
 }
