@@ -36,7 +36,7 @@ use crate::{
 
 /// Encodes a [`EncryptionPublicKey`].
 fn encode_enc_pk<CS: CipherSuite>(pk: &EncryptionPublicKey<CS>) -> Vec<u8> {
-    postcard::to_allocvec(pk).expect("should be able to encode an `EncryptionPublicKey`")
+    postcard::to_vec(pk).expect("should be able to encode an `EncryptionPublicKey`")
 }
 
 /// [`memstore::MemStore`], but wrapped in `Arc<Mutex<..>>`.

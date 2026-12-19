@@ -120,7 +120,7 @@ where
         return_address: SocketAddr,
         spill_dir: &std::path::Path,
     ) -> Result<Self> {
-        let return_address = postcard::to_allocvec(&return_address)?;
+        let return_address = postcard::to_vec(&return_address)?;
         Ok(Self {
             // `sync` reports a failure to its caller rather than retrying.
             poller: Poller::with_limits(Limits::builder().max_one_shot_retries(0).build()),

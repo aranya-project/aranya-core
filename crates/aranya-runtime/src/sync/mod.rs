@@ -4,11 +4,10 @@
 //! its variants; the on-wire postcard layout is hidden behind that
 //! enumeration so it can evolve without breaking consumers.
 
-use core::time::Duration;
+use core::{convert::Infallible, time::Duration};
 
 use buggy::Bug;
 use heapless::Vec;
-use postcard::Error as PostcardError;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -113,8 +112,10 @@ pub enum SyncError {
     UnsupportedRequest,
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
-    #[error("serialize error: {0}")]
-    Serialize(#[from] PostcardError),
+    #[error("serialize error")]
+    Serialize(#[from] postcard::SerializerError<postcard::BufferFull, Infallible>),
+    #[error("deserialize error")]
+    Deserialize(#[from] postcard::DeserializerError<postcard::UnexpectedEnd, Infallible>),
     #[error(transparent)]
     Bug(#[from] Bug),
 }

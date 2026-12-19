@@ -124,9 +124,8 @@ where
     pub fn test_encrypt_decrypt_message(eng: E, mut store: S) {
         let (pk, key_id) = {
             let sk = SigningKey::<E::CS>::new(&eng);
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("public signing key should be valid"))
-                    .expect("should be able to encode `VerifyingKey`");
+            let pk = postcard::to_vec(&sk.public().expect("public signing key should be valid"))
+                .expect("should be able to encode `VerifyingKey`");
             let id = store
                 .insert_key(&eng, sk)
                 .expect("should be able to insert `SigningKey`");
@@ -166,9 +165,8 @@ where
     pub fn test_decrypt_message_tampered_with(eng: E, mut store: S) {
         let (pk, key_id) = {
             let sk = SigningKey::<E::CS>::new(&eng);
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("public signing key should be valid"))
-                    .expect("should be able to encode `VerifyingKey`");
+            let pk = postcard::to_vec(&sk.public().expect("public signing key should be valid"))
+                .expect("should be able to encode `VerifyingKey`");
             let id = store
                 .insert_key(&eng, sk)
                 .expect("should be able to insert `SigningKey`");
@@ -215,9 +213,8 @@ where
     pub fn test_decrypt_message_different_cmd_name(eng: E, mut store: S) {
         let (pk, key_id) = {
             let sk = SigningKey::<E::CS>::new(&eng);
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("public signing key should be valid"))
-                    .expect("should be able to encode `VerifyingKey`");
+            let pk = postcard::to_vec(&sk.public().expect("public signing key should be valid"))
+                .expect("should be able to encode `VerifyingKey`");
             let id = store
                 .insert_key(&eng, sk)
                 .expect("should be able to insert `SigningKey`");
@@ -269,9 +266,8 @@ where
     pub fn test_decrypt_message_different_parent_cmd_id(eng: E, mut store: S) {
         let (pk, key_id) = {
             let sk = SigningKey::<E::CS>::new(&eng);
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("public signing key should be valid"))
-                    .expect("should be able to encode `VerifyingKey`");
+            let pk = postcard::to_vec(&sk.public().expect("public signing key should be valid"))
+                .expect("should be able to encode `VerifyingKey`");
             let id = store
                 .insert_key(&eng, sk)
                 .expect("should be able to insert `SigningKey`");
@@ -331,7 +327,7 @@ where
 
         let pk = {
             let sk = SigningKey::<E::CS>::new(&eng);
-            postcard::to_allocvec(&sk.public().expect("verifying key should be valid"))
+            postcard::to_vec(&sk.public().expect("verifying key should be valid"))
                 .expect("should be able to encode `VerifyingKey`")
         };
 
@@ -371,9 +367,8 @@ where
             store
                 .insert_key(&eng, sk.clone())
                 .expect("should be able to insert `EncryptionKey`");
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("encryption public key should be valid"))
-                    .expect("should be able to encode `EncryptionPublicKey`");
+            let pk = postcard::to_vec(&sk.public().expect("encryption public key should be valid"))
+                .expect("should be able to encode `EncryptionPublicKey`");
             (sk, pk)
         };
 
@@ -434,9 +429,8 @@ where
             store
                 .insert_key(&eng, sk.clone())
                 .expect("should be able to insert `EncryptionKey`");
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("encryption public key should be valid"))
-                    .expect("should be able to encode `EncryptionPublicKey`");
+            let pk = postcard::to_vec(&sk.public().expect("encryption public key should be valid"))
+                .expect("should be able to encode `EncryptionPublicKey`");
             (sk, pk)
         };
 
@@ -483,9 +477,8 @@ where
             store
                 .insert_key(&eng, sk.clone())
                 .expect("should be able to insert `EncryptionKey`");
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("encryption public key should be valid"))
-                    .expect("should be able to encode `EncryptionPublicKey`");
+            let pk = postcard::to_vec(&sk.public().expect("encryption public key should be valid"))
+                .expect("should be able to encode `EncryptionPublicKey`");
             (sk, pk)
         };
 
@@ -528,9 +521,8 @@ where
             store
                 .insert_key(&eng, sk.clone())
                 .expect("should be able to insert `EncryptionKey`");
-            let pk =
-                postcard::to_allocvec(&sk.public().expect("encryption public key should be valid"))
-                    .expect("should be able to encode `EncryptionPublicKey`");
+            let pk = postcard::to_vec(&sk.public().expect("encryption public key should be valid"))
+                .expect("should be able to encode `EncryptionPublicKey`");
             (sk, pk)
         };
 
@@ -576,9 +568,8 @@ where
             .expect("encryption public key should be valid")
             .id()
             .expect("encryption key ID should be valid");
-        let enc_pk =
-            postcard::to_allocvec(&sk.public().expect("public encryption key should be valid"))
-                .expect("should be able to encode `EncryptionPublicKey`");
+        let enc_pk = postcard::to_vec(&sk.public().expect("public encryption key should be valid"))
+            .expect("should be able to encode `EncryptionPublicKey`");
         let got = ffi
             .derive_enc_key_id(&Self::CTX, &eng, enc_pk)
             .expect("should be able to derive `EncryptionPublicKey` ID");
@@ -594,7 +585,7 @@ where
             .expect("verifying key should be valid")
             .id()
             .expect("signing key ID should be valid");
-        let sign_pk = postcard::to_allocvec(&sk.public().expect("verifying key should be valid"))
+        let sign_pk = postcard::to_vec(&sk.public().expect("verifying key should be valid"))
             .expect("should be able to encode `VerifyingKey`");
         let got = ffi
             .derive_sign_key_id(&Self::CTX, &eng, sign_pk)
@@ -612,7 +603,7 @@ where
             .id()
             .expect("device ID should be valid");
         let ident_pk =
-            postcard::to_allocvec(&sk.public().expect("identity verifying key should be valid"))
+            postcard::to_vec(&sk.public().expect("identity verifying key should be valid"))
                 .expect("should be able to encode `IdentityVerifyingKey`");
         let got = ffi
             .derive_device_id(&Self::CTX, &eng, ident_pk)

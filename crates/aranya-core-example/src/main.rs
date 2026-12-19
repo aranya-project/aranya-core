@@ -137,9 +137,9 @@ fn create_device() -> Result<Device> {
 
     // Serialize public keys
     let public_keys = PublicKeys {
-        ident_key: postcard::to_allocvec(&ident_pk)?,
-        sign_key: postcard::to_allocvec(&sign_pk)?,
-        enc_key: postcard::to_allocvec(&enc_pk)?,
+        ident_key: postcard::to_vec(&ident_pk)?,
+        sign_key: postcard::to_vec(&sign_pk)?,
+        enc_key: postcard::to_vec(&enc_pk)?,
     };
 
     Ok(Device {

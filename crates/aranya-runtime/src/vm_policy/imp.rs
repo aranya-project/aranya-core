@@ -426,8 +426,8 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
                             signature: signature.borrow(),
                         };
 
-                        let wrapped = postcard::to_allocvec(&data)
-                            .assume("can serialize vm protocol data")?;
+                        let wrapped =
+                            postcard::to_vec(&data).assume("can serialize vm protocol data")?;
 
                         let new_command = VmProtocol {
                             id: sealed.envelope.command_id(),

@@ -291,7 +291,7 @@ fn deser_key(bytes: &[u8]) -> Result<FactKey, &'static str> {
 
 fn ser_values(value: impl IntoIterator<Item = FactValue>) -> Result<Box<[u8]>, MachineIOError> {
     let value: Vec<_> = value.into_iter().collect();
-    let bytes = postcard::to_allocvec(&value).map_err(|e| {
+    let bytes = postcard::to_vec(&value).map_err(|e| {
         error!("fact_insert: could not serialize value: {e}");
         MachineIOError::Internal
     })?;
