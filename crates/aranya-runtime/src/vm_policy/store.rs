@@ -4,7 +4,7 @@ use alloc::{
     vec::Vec,
 };
 
-use aranya_crypto::{Engine, PolicyId};
+use aranya_crypto::{Engine, PolicyId, id::IdExt as _};
 use aranya_policy_vm::{Identifier, Machine, Module, ModuleData};
 use tracing::error;
 
@@ -40,6 +40,11 @@ impl<BS, CE: Engine> VmPolicyStore<BS, CE> {
 }
 
 impl<BS: ByteStore, CE: Engine + Clone> VmPolicyStore<BS, CE> {
+    /// Compute the ID of a serialized policy module.
+    fn policy_id(policy: &[u8]) -> PolicyId {
+        PolicyId::new::<CE::CS>(b"VmPolicyId-v1", core::iter::once(policy))
+    }
+
     /// Load a serialized policy module into a vm policy instance.
     fn load_policy(&mut self, policy: &[u8]) -> Result<Arc<VmPolicy<CE>>, PolicyStoreError> {
         let module = Module::read_from_slice(policy).map_err(|error| {
@@ -79,17 +84,15 @@ impl<BS: ByteStore, CE: Engine + Clone> PolicyStore for VmPolicyStore<BS, CE> {
     type Effect = VmEffect;
 
     fn add_policy(&mut self, policy_bytes: &[u8]) -> Result<PolicyId, PolicyStoreError> {
-        use aranya_crypto::id::IdExt as _;
-
-        let id =
-            PolicyId::new::<<CE as Engine>::CS>(b"VmPolicyId-v1", core::iter::once(policy_bytes));
+        let id = Self::policy_id(policy_bytes);
 
         if !self.policies.contains_key(&id) {
+            // Check that the policy is valid before storing it.
+            let policy = self.load_policy(policy_bytes)?;
             self.byte_store.put(id, policy_bytes).map_err(|e| {
                 tracing::error!(error = %e, "could not store policy bytes");
                 PolicyStoreError::Io
             })?;
-            let policy = self.load_policy(policy_bytes)?;
             self.policies.insert(id, policy);
         }
 
@@ -113,6 +116,18 @@ impl<BS: ByteStore, CE: Engine + Clone> PolicyStore for VmPolicyStore<BS, CE> {
         let policy = self.load_policy(&bytes)?;
         self.policies.insert(id, Arc::clone(&policy));
         Ok(policy)
+    }
+
+    fn load_untrusted_policy(
+        &mut self,
+        policy_bytes: &[u8],
+    ) -> Result<(PolicyId, Self::Policy), PolicyStoreError> {
+        let id = Self::policy_id(policy_bytes);
+        let policy = match self.policies.get(&id) {
+            Some(policy) => Arc::clone(policy),
+            None => self.load_policy(policy_bytes)?,
+        };
+        Ok((id, policy))
     }
 }
 

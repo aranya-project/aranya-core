@@ -76,6 +76,28 @@ pub trait PolicyStore {
     ///
     /// * `policy` - Byte slice representing a [`PolicyId`].
     fn get_policy(&mut self, id: PolicyId) -> Result<Self::Policy, PolicyStoreError>;
+
+    /// Load a policy which is not yet trusted, without adding it to the store.
+    ///
+    /// This is used to evaluate a received init command, which brings its own
+    /// policy. [`add_policy`][Self::add_policy] is called with the same bytes
+    /// once the command has been accepted, and must return the same ID.
+    ///
+    /// The default implementation adds the policy straight away. Stores which
+    /// persist or cache policies should override it so that a rejected command
+    /// leaves nothing behind.
+    ///
+    /// # Arguments
+    ///
+    /// * `policy` - Byte slice that holds a policy.
+    fn load_untrusted_policy(
+        &mut self,
+        policy: &[u8],
+    ) -> Result<(PolicyId, Self::Policy), PolicyStoreError> {
+        let id = self.add_policy(policy)?;
+        let policy = self.get_policy(id)?;
+        Ok((id, policy))
+    }
 }
 
 /// The [`Sink`] transactionally consumes effects from evaluating [`Policy`].
@@ -225,6 +247,13 @@ mod impls {
         fn get_policy(&mut self, id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
             PS::get_policy(self, id)
         }
+
+        fn load_untrusted_policy(
+            &mut self,
+            policy: &[u8],
+        ) -> Result<(PolicyId, Self::Policy), PolicyStoreError> {
+            PS::load_untrusted_policy(self, policy)
+        }
     }
 
     impl<PS: PolicyStore> PolicyStore for Box<PS> {
@@ -237,6 +266,13 @@ mod impls {
 
         fn get_policy(&mut self, id: PolicyId) -> Result<Self::Policy, PolicyStoreError> {
             PS::get_policy(self, id)
+        }
+
+        fn load_untrusted_policy(
+            &mut self,
+            policy: &[u8],
+        ) -> Result<(PolicyId, Self::Policy), PolicyStoreError> {
+            PS::load_untrusted_policy(self, policy)
         }
     }
 

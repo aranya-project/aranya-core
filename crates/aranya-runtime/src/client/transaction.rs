@@ -455,8 +455,9 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             return Err(ClientError::InitError);
         };
 
-        let policy_id = policy_store.add_policy(policy_data)?;
-        let policy = policy_store.get_policy(policy_id)?;
+        // The policy can't be trusted until the init command has been accepted,
+        // so don't add it to the store yet.
+        let (policy_id, policy) = policy_store.load_untrusted_policy(policy_data)?;
 
         // Get an empty perspective and run the init command.
         let mut perspective = provider.new_perspective(policy_id);
@@ -473,6 +474,19 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         }
         // An init's priority is fully determined by its structure.
         perspective.add_command(command, Priority::Init)?;
+
+        // Add the policy before creating the graph which depends on it.
+        match policy_store.add_policy(policy_data) {
+            Ok(id) if id == policy_id => {}
+            Ok(_) => {
+                sink.rollback();
+                bug!("policy store returned different IDs for the same policy");
+            }
+            Err(e) => {
+                sink.rollback();
+                return Err(e.into());
+            }
+        }
 
         let (_, storage) = provider.new_storage(perspective)?;
 
