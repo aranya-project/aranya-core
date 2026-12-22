@@ -372,8 +372,9 @@ pub struct RunState<'a, M: MachineIO<MachineStack>> {
     pub io: &'a mut M,
     /// Execution Context (actually used for more than Commands)
     ctx: CommandContext,
-    // Cursors for `QueryStart` results
-    query_iter_stack: Vec<M::QueryIterator>,
+    // Cursors for `QueryStart` results, each with the fact literal its
+    // results must match
+    query_iter_stack: Vec<(Fact, M::QueryIterator)>,
     #[cfg(feature = "bench")]
     stopwatch: Stopwatch,
 }
@@ -912,20 +913,25 @@ where
             Instruction::QueryStart => {
                 let fact: Fact = self.facts.pop()?;
                 self.validate_fact_literal(&fact)?;
-                let iter = self.io.fact_query(fact.name, fact.keys)?;
-                self.query_iter_stack.push(iter);
+                let iter = self.io.fact_query(fact.name.clone(), fact.keys.clone())?;
+                self.query_iter_stack.push((fact, iter));
             }
             Instruction::QueryNext(ident) => {
                 // Fetch next fact from iterator
-                let iter = self.query_iter_stack.last_mut().ok_or_else(|| {
+                let (query, iter) = self.query_iter_stack.last_mut().ok_or_else(|| {
                     MachineError::from_position(
                         MachineErrorType::BadState("QueryNext: no results"),
                         self.pc,
                         self.machine.codemap.as_ref(),
                     )
                 })?;
+                // `fact_query` only narrows by key, so skip facts whose values don't match.
+                let next = iter
+                    .filter_ok(|f| fact_match(query, &f.0, &f.1))
+                    .next()
+                    .transpose()?;
                 // Update `as` variable value and push an end-of-results bool.
-                match iter.next().transpose()? {
+                match next {
                     Some(f) => {
                         let s = fact_to_struct(ident.clone(), f);
                         self.scope.set(ident, Value::Struct(s))?;

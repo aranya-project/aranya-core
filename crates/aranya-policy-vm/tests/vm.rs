@@ -1992,6 +1992,86 @@ fn test_map() -> anyhow::Result<()> {
 }
 
 #[test]
+fn test_map_value_constraints() -> anyhow::Result<()> {
+    let text = r#"
+        fact F[i: int]=>{n: int, b: bool}
+
+        command Setup with StubBase {
+            policy() {
+                finish {
+                    create F[i:1]=>{n:1, b:true}
+                    create F[i:2]=>{n:2, b:true}
+                    create F[i:3]=>{n:2, b:false}
+                    create F[i:4]=>{n:3, b:true}
+                    create F[i:5]=>{n:2, b:true}
+                }
+            }
+        }
+
+        command Process with StubBase {
+            fields {
+                value: int
+            }
+            policy() {
+                finish {}
+            }
+        }
+
+        action[null] one_value(n: int) {
+            map F[i:?]=>{n:n, b:?} as f {
+                publish Process { value: f.i }
+            }
+        }
+
+        action[null] all_values(n: int) {
+            map F[i:?]=>{n:n, b:true} as f {
+                publish Process { value: f.i }
+            }
+        }
+
+        action[null] nested(n: int) {
+            map F[i:?]=>{n:1, b:?} as f {
+                publish Process { value: f.i }
+                map F[i:?]=>{n:n, b:true} as g {
+                    publish Process { value: g.i }
+                }
+            }
+        }
+    "#;
+
+    let machine = compile(text);
+    let mut io = TestIO::new();
+    {
+        let name = ident!("Setup");
+        let ctx = dummy_ctx_policy(name.clone());
+        let mut rs = machine.create_run_state(&mut io, ctx);
+        rs.call_command_policy(Struct::new(name, &[]), null_envelope())?
+            .success();
+    }
+
+    let mut run = |name: Identifier, n: i64| -> anyhow::Result<Vec<Struct>> {
+        let mut published = Vec::new();
+        let ctx = dummy_ctx_action(name.clone());
+        let mut rs = machine.create_run_state(&mut io, ctx);
+        call_action(&mut rs, &mut published, name, [Value::Int(n)])?.success();
+        Ok(published)
+    };
+    let process = |ids: &[i64]| -> Vec<Struct> {
+        ids.iter()
+            .map(|&value| vm_struct!(Process { value: value }))
+            .collect()
+    };
+
+    // Only facts whose values match are visited.
+    assert_eq!(run(ident!("one_value"), 2)?, process(&[2, 3, 5]));
+    assert_eq!(run(ident!("all_values"), 2)?, process(&[2, 5]));
+    assert_eq!(run(ident!("nested"), 2)?, process(&[1, 2, 5]));
+    // The body never runs when nothing matches.
+    assert_eq!(run(ident!("one_value"), 9)?, process(&[]));
+    Ok(())
+}
+
+#[test]
 fn test_optional_type_validation() -> anyhow::Result<()> {
     let text = r#"
         command TypeValidation with StubBase {
