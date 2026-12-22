@@ -142,9 +142,15 @@ where
                 },
             )
             .inspect_err(|_| sink.rollback())?;
-        sink.commit();
 
-        let (graph_id, _) = self.provider.new_storage(perspective)?;
+        // This fails if the action did not publish a command.
+        let (graph_id, _) = self
+            .provider
+            .new_storage(perspective)
+            .inspect_err(|_| sink.rollback())?;
+
+        // Wait to commit until the graph is stored.
+        sink.commit();
 
         Ok(graph_id)
     }
@@ -330,7 +336,10 @@ where
         sink.begin();
         match policy.call_action(action, &mut perspective, sink, seal_ctx, FlavorCtx::Basic) {
             Ok(()) => {
-                let segment = storage.write(perspective)?;
+                // This fails if the action did not publish a command.
+                let segment = storage
+                    .write(perspective)
+                    .inspect_err(|_| sink.rollback())?;
                 let new_head = LocatedAddress {
                     id: segment.head_id(),
                     segment: segment.index(),

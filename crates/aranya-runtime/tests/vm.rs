@@ -1,7 +1,7 @@
 #![cfg(test)]
 #![allow(clippy::panic)]
 
-use std::sync::Arc;
+use std::{assert_matches, sync::Arc};
 
 use aranya_crypto::{
     Rng,
@@ -11,8 +11,11 @@ use aranya_policy_compiler::Compiler;
 use aranya_policy_lang::lang::parse_policy_document;
 use aranya_policy_vm::{FfiContract, Machine, TypeContract, ffi::FfiModule as _, ident};
 use aranya_runtime::{
-    policy::store::testing::NullStore,
+    ClientError, ClientState, NullSink, RuntimeBuffers, StorageError, VmEffect, mem_spill,
+    policy::{Sink, store::testing::NullStore},
+    storage::linear::testing::MemStorageProvider,
     testing::vm::{self, TestPolicyStore},
+    vm_action,
     vm_policy::{FLAVORS, FfiSet, VmPolicy, VmPolicyError, VmPolicyStore},
 };
 use test_log::test;
@@ -300,4 +303,117 @@ fn test_add_policy_after_restart() {
         FfiSet::new(),
     );
     assert_eq!(store.add_policy(&policy).expect("add after restart"), id);
+}
+
+/// An action which publishes nothing fails, and must not leave the sink open.
+#[test]
+fn test_action_without_commands_rolls_back_sink() {
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct CountingSink {
+        begin: usize,
+        commit: usize,
+        rollback: usize,
+    }
+
+    impl Sink<VmEffect> for CountingSink {
+        fn begin(&mut self) {
+            self.begin = self.begin.checked_add(1).unwrap();
+        }
+        fn consume(&mut self, effect: VmEffect) {
+            panic!("unexpected effect {effect:?}");
+        }
+        fn rollback(&mut self) {
+            self.rollback = self.rollback.checked_add(1).unwrap();
+        }
+        fn commit(&mut self) {
+            self.commit = self.commit.checked_add(1).unwrap();
+        }
+    }
+
+    const POLICY: &str = r#"---
+policy-version: 2
+---
+
+```policy
+base[init] BaseInit {
+    fields {
+        key: bytes,
+    }
+    get_key(this, _dev: id) option[bytes] {
+        return Some(this.key)
+    }
+}
+
+command Init with BaseInit {
+    policy() {
+        finish {}
+    }
+}
+
+action[init] initialize(key: bytes, publishes: bool) {
+    if publishes {
+        publish Init { key: key }
+    }
+}
+
+action[basic] nothing() {}
+```
+"#;
+
+    let rolled_back = CountingSink {
+        begin: 1,
+        commit: 0,
+        rollback: 1,
+    };
+
+    let ast = parse_policy_document(POLICY).unwrap();
+    let policy = Compiler::new(&ast)
+        .flavors(&FLAVORS)
+        .require_publish(false)
+        .compile()
+        .unwrap()
+        .write_to_vec()
+        .unwrap();
+    let (seal_ctx, key) = vm::random_seal_ctx();
+    let mut client = ClientState::new(
+        new_policy_store(),
+        MemStorageProvider::default(),
+        Some(seal_ctx),
+    );
+
+    let mut sink = CountingSink::default();
+    let err = client
+        .new_graph(
+            &policy,
+            vm_action!(initialize(key.clone(), false)),
+            &mut sink,
+        )
+        .expect_err("a graph needs an init command");
+    assert_matches!(
+        err,
+        ClientError::StorageError(StorageError::EmptyPerspective)
+    );
+    assert_eq!(sink, rolled_back);
+
+    let graph = client
+        .new_graph(&policy, vm_action!(initialize(key, true)), &mut NullSink)
+        .unwrap();
+    let head = client.head_address(graph).unwrap();
+
+    let mut sink = CountingSink::default();
+    let err = client
+        .action(
+            graph,
+            &mut sink,
+            vm_action!(nothing()),
+            &mut RuntimeBuffers::new(),
+            mem_spill,
+        )
+        .expect_err("an action needs a command");
+    assert_matches!(
+        err,
+        ClientError::StorageError(StorageError::EmptyPerspective)
+    );
+    assert_eq!(sink, rolled_back);
+    assert_eq!(client.head_address(graph).unwrap(), head);
 }
