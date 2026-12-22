@@ -508,6 +508,49 @@ fn local_change_notifies_at_once_then_after_the_debounce() {
 }
 
 #[test]
+fn resubscribing_does_not_bypass_the_debounce() {
+    let mut s = sched();
+    s.add_hello_subscriber(&"a", gid(1), secs(5), secs(100), secs(30), at(0))
+        .unwrap();
+    s.notify_local_change(gid(1), at(1));
+    assert_eq!(actions_of(&drain(&mut s, at(1))), [("a", Action::Hello)]);
+    s.add_hello_subscriber(&"a", gid(1), secs(5), secs(100), secs(30), at(2))
+        .unwrap();
+    s.notify_local_change(gid(1), at(3));
+    assert!(drain(&mut s, at(3)).is_empty());
+    assert_eq!(s.next_deadline(), Some(at(6)));
+}
+
+#[test]
+fn resubscribing_can_shorten_the_debounce() {
+    let mut s = sched();
+    s.add_hello_subscriber(&"a", gid(1), secs(60), secs(500), secs(90), at(0))
+        .unwrap();
+    s.notify_local_change(gid(1), at(1));
+    assert_eq!(actions_of(&drain(&mut s, at(1))), [("a", Action::Hello)]);
+    // The old gate would hold changes back until 61.
+    s.add_hello_subscriber(&"a", gid(1), secs(5), secs(500), secs(90), at(2))
+        .unwrap();
+    s.notify_local_change(gid(1), at(3));
+    assert_eq!(s.next_deadline(), Some(at(7)));
+}
+
+#[test]
+fn resubscribing_after_the_lease_lapsed_starts_afresh() {
+    let mut s = sched();
+    s.add_hello_subscriber(&"a", gid(1), secs(60), secs(10), secs(30), at(0))
+        .unwrap();
+    s.notify_local_change(gid(1), at(1));
+    assert_eq!(actions_of(&drain(&mut s, at(1))), [("a", Action::Hello)]);
+    // Lapsed at 10, but its timer has not fired yet.
+    s.add_hello_subscriber(&"a", gid(1), secs(60), secs(100), secs(30), at(20))
+        .unwrap();
+    assert_eq!(s.next_deadline(), Some(at(50)));
+    s.notify_local_change(gid(1), at(21));
+    assert_eq!(actions_of(&drain(&mut s, at(21))), [("a", Action::Hello)]);
+}
+
+#[test]
 fn local_change_only_notifies_that_graph() {
     let mut s = sched();
     s.add_hello_subscriber(&"a", gid(1), secs(5), secs(100), secs(30), at(0))

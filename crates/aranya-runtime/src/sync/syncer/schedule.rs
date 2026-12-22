@@ -273,9 +273,12 @@ impl<S: SyncSlots> Schedule<S> {
 
     // ---- hello: peers subscribed to us -----------------------------------
 
-    /// Subscribes `peer` to our hellos, replacing any earlier subscription.
-    /// The first keepalive is one `schedule_delay` out; the first local
-    /// change notifies at once.
+    /// Subscribes `peer` to our hellos. The first keepalive is one
+    /// `schedule_delay` out; the first local change notifies at once.
+    ///
+    /// Replaces any earlier subscription, but a live one hands over its
+    /// timers: a hello already scheduled is never put off, and a running
+    /// debounce stays in force, cut short only if the new one ends sooner.
     pub(crate) fn add_hello_subscriber(
         &mut self,
         peer: &S::Peer,
@@ -292,7 +295,7 @@ impl<S: SyncSlots> Schedule<S> {
             return Err(SubscriberLimitReached);
         }
         let schedule_delay = self.limits.clamp_delay(schedule_delay);
-        let sub = HelloSubscriber {
+        let mut sub = HelloSubscriber {
             debounce: self.limits.clamp_delay(graph_change_delay),
             schedule_delay,
             expires_at: now.checked_add_duration(self.limits.clamp_lifetime(duration)),
@@ -303,6 +306,14 @@ impl<S: SyncSlots> Schedule<S> {
             .slots
             .get_or_insert(graph_id, peer)
             .map_err(|OutOfSlots| SubscriberLimitReached)?;
+        if let Some(old) = slot.hello_sub.filter(|old| !old.lapsed(now)) {
+            sub.next_hello = old.next_hello.into_iter().chain(sub.next_hello).min();
+            sub.change_gate = match (old.change_gate, now.checked_add_duration(sub.debounce)) {
+                (ChangeGate::After(old), Some(new)) => ChangeGate::After(old.min(new)),
+                (ChangeGate::Closed, Some(new)) => ChangeGate::After(new),
+                (gate, _) => gate,
+            };
+        }
         slot.hello_sub = Some(sub);
         Ok(())
     }

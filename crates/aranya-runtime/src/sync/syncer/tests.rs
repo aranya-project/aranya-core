@@ -666,6 +666,28 @@ fn subscriber_gets_keepalives_and_change_hellos() {
 }
 
 #[test]
+fn renewal_keeps_a_pending_change_hello() {
+    let mut net = Net::new(&["a"]);
+    let g = seeded(&mut net, "a", 2);
+    let a = net.node("a");
+    a.handle_incoming("b", &hello_subscribe_msg(g), at(0))
+        .unwrap();
+    a.next_outbound(at(10)).unwrap().expect("keepalive");
+
+    // A change within the debounce waits for its end.
+    a.action(g, 100);
+    a.syncer.notify_local_change(g, at(11));
+    assert_eq!(a.syncer.next_deadline(), Some(at(15)));
+
+    // The subscriber's renewal must not push that hello out.
+    a.handle_incoming("b", &hello_subscribe_msg(g), at(12))
+        .unwrap();
+    assert_eq!(a.syncer.next_deadline(), Some(at(15)));
+    let ob = a.next_outbound(at(15)).unwrap().expect("change hello");
+    assert_eq!(ob.kind(), OutboundKind::Hello);
+}
+
+#[test]
 fn hello_unsubscribe_stops_hellos() {
     let mut net = Net::new(&["a"]);
     let g = seeded(&mut net, "a", 2);
