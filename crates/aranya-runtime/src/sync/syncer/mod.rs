@@ -532,7 +532,7 @@ where
             }
             OutboundKind::HelloSubscribe => {
                 self.schedule
-                    .hello_subscribe_failed(token.graph_id, &token.peer, now);
+                    .hello_subscribe_failed(token.graph_id, &token.peer, token.seq, now);
             }
             OutboundKind::HelloUnsubscribe | OutboundKind::Hello => {}
         }
@@ -604,7 +604,11 @@ where
                     cfg.schedule_delay,
                 )
                 .encode_to(out)?;
-                self.emit(graph_id, peer, OutboundKind::HelloSubscribe, len)
+                let outbound = self.emit(graph_id, peer, OutboundKind::HelloSubscribe, len);
+                let token = &outbound.token;
+                self.schedule
+                    .hello_subscribe_sent(graph_id, &token.peer, token.seq);
+                outbound
             }
             Action::HelloUnsubscribe => {
                 let len = HelloUnsubscribe::new(graph_id).encode_to(out)?;

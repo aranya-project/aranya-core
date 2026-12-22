@@ -580,11 +580,12 @@ fn failed_hello_subscribe_retries_after_initial_backoff() {
     s.hello_subscribe(&"a", gid(1), hello_cfg(100), at(0))
         .unwrap();
     drain(&mut s, at(0));
-    s.hello_subscribe_failed(gid(1), &"a", at(0));
+    s.hello_subscribe_sent(gid(1), &"a", 1);
+    s.hello_subscribe_failed(gid(1), &"a", 1, at(0));
     assert_eq!(s.next_deadline(), Some(at(4)));
     // Nothing to retry once cancelled.
     s.hello_unsubscribe(&"a", gid(1), at(1)).unwrap();
-    s.hello_subscribe_failed(gid(1), &"a", at(1));
+    s.hello_subscribe_failed(gid(1), &"a", 1, at(1));
     assert_eq!(s.next_deadline(), Some(at(1)));
 }
 
@@ -698,7 +699,7 @@ proptest! {
                     s.hello_unsubscribe(&PEERS[p as usize], gid(g), now).unwrap();
                 }
                 Op::HelloSubFailed(p, g) => {
-                    s.hello_subscribe_failed(gid(g), &PEERS[p as usize], now);
+                    s.hello_subscribe_failed(gid(g), &PEERS[p as usize], 0, now);
                 }
                 Op::AddHelloSub(p, g, dc, d, sd) => {
                     // May hit the cap; either way the invariants hold.
@@ -713,6 +714,11 @@ proptest! {
             // Termination: a drain at fixed `now` ends.
             let dues = drain(&mut s, now);
             prop_assert!(dues.len() <= 64);
+            for due in &dues {
+                if matches!(due.action, Action::HelloSubscribe(_)) {
+                    s.hello_subscribe_sent(due.graph_id, &due.peer, 0);
+                }
+            }
             // Exactness: after a drain nothing is due at `now`, so a driver
             // sleeping until the deadline never spins.
             if let Some(dl) = s.next_deadline() {

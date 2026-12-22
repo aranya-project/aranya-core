@@ -231,6 +231,7 @@ impl<S: SyncSlots> Schedule<S> {
         self.slots.get_or_insert(graph_id, peer)?.hello_req = Some(HelloRequest::Active {
             cfg,
             renew_at: Some(now),
+            sent_seq: None,
         });
         Ok(())
     }
@@ -248,18 +249,35 @@ impl<S: SyncSlots> Schedule<S> {
         Ok(())
     }
 
-    /// A `HelloSubscribe` could not be sent: retry after the initial
-    /// backoff rather than waiting out half the lease.
+    /// A `HelloSubscribe` went out as message `seq`.
+    pub(crate) fn hello_subscribe_sent(&mut self, graph_id: GraphId, peer: &S::Peer, seq: u32) {
+        if let Some(slot) = self.slots.get_mut(graph_id, peer)
+            && let Some(HelloRequest::Active { sent_seq, .. }) = &mut slot.hello_req
+        {
+            *sent_seq = Some(seq);
+        }
+    }
+
+    /// The `HelloSubscribe` `seq` names could not be sent: if it is still
+    /// the latest, retry after the initial backoff rather than waiting out
+    /// half the lease.
     pub(crate) fn hello_subscribe_failed(
         &mut self,
         graph_id: GraphId,
         peer: &S::Peer,
+        seq: u32,
         now: S::Instant,
     ) {
         let limits = self.limits;
         if let Some(slot) = self.slots.get_mut(graph_id, peer)
-            && let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req
+            && let Some(HelloRequest::Active {
+                cfg,
+                renew_at,
+                sent_seq,
+            }) = &mut slot.hello_req
+            && *sent_seq == Some(seq)
         {
+            *sent_seq = None;
             let retry = limits.backoff(1, Some(limits.renew_period(cfg.duration)));
             *renew_at = now.checked_add_duration(retry);
         }
@@ -470,7 +488,7 @@ impl<S: SyncSlots> Schedule<S> {
                 Action::Hello
             }
             DueKind::HelloSubscribe => {
-                let Some(HelloRequest::Active { cfg, renew_at }) = &mut slot.hello_req else {
+                let Some(HelloRequest::Active { cfg, renew_at, .. }) = &mut slot.hello_req else {
                     return None;
                 };
                 *renew_at = now.checked_add_duration(limits.renew_period(cfg.duration));

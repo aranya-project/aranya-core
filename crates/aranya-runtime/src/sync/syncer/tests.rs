@@ -849,3 +849,33 @@ fn failed_hello_subscribe_is_retried_after_backoff() {
     assert_eq!(net.node("b").sent_of(OutboundKind::HelloSubscribe), 2);
     assert_eq!(net.node("b").syncer.next_deadline(), Some(at(51)));
 }
+
+#[test]
+fn stale_hello_subscribe_failure_is_ignored() {
+    let mut net = Net::new(&["a", "b"]);
+    let g = seeded(&mut net, "a", 2);
+    let b = net.node("b");
+    b.syncer
+        .hello_subscribe(&"a", g, hello_cfg(), at(0))
+        .unwrap();
+    let old = b.next_outbound(at(0)).unwrap().unwrap().token();
+
+    // A fresh subscribe is due at once; the old one's failure must not
+    // put it off.
+    b.syncer
+        .hello_subscribe(&"a", g, hello_cfg(), at(5))
+        .unwrap();
+    b.syncer.fail(old.clone(), at(5));
+    assert_eq!(b.syncer.next_deadline(), Some(at(5)));
+    let new = b.next_outbound(at(5)).unwrap().expect("subscribe").token();
+
+    // Nor may it bring the next renewal forward once that one is sent.
+    b.syncer.fail(old, at(6));
+    assert_eq!(b.syncer.next_deadline(), Some(at(55)));
+
+    // The current one's failure still retries, and counts only once.
+    b.syncer.fail(new.clone(), at(6));
+    assert_eq!(b.syncer.next_deadline(), Some(at(7)));
+    b.syncer.fail(new, at(7));
+    assert_eq!(b.syncer.next_deadline(), Some(at(7)));
+}

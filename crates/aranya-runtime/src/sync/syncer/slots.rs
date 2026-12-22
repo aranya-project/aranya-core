@@ -78,6 +78,9 @@ pub(crate) enum HelloRequest<T> {
     Active {
         cfg: HelloConfig,
         renew_at: Option<T>,
+        /// The last `HelloSubscribe` sent, whose failure is still to be
+        /// heeded. `None` before the first and once it failed.
+        sent_seq: Option<u32>,
     },
     /// One `HelloUnsubscribe` goes out at `due`, then the role is dropped.
     Cancel { due: T },
