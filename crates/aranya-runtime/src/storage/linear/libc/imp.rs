@@ -175,6 +175,10 @@ const PREALLOC_CHUNK: i64 = 4 * 1024 * 1024;
 /// serialized value. See [`File::dump_bytes`] and [`File::load`].
 const LEN_PREFIX_LEN: i64 = 4;
 
+/// Largest length prefix [`File::load`] trusts without first checking that
+/// the file is long enough to hold the value.
+const MAX_UNCHECKED_LEN: u32 = 64 * 1024;
+
 impl Writer {
     fn create(fd: OwnedFd) -> Result<Self, StorageError> {
         let file = File { fd: Arc::new(fd) };
@@ -533,13 +537,22 @@ impl File {
         let mut bytes = [0u8; 4];
         self.read_exact(offset, &mut bytes)?;
         let len = u32::from_be_bytes(bytes);
+        let start = offset
+            .checked_add(LEN_PREFIX_LEN)
+            .assume("offset not near u64::MAX")?;
+        // `len` may be garbage if the file is corrupt or `offset` isn't the
+        // start of a value. Read the last byte first so that we never
+        // allocate more than the file could hold. Skipped for small values,
+        // which are the common case, to avoid an extra syscall.
+        if len > MAX_UNCHECKED_LEN {
+            let last = start
+                .checked_add(i64::from(len))
+                .and_then(|end| end.checked_sub(1))
+                .assume("offset not near u64::MAX")?;
+            self.read_exact(last, &mut [0u8; 1])?;
+        }
         let mut bytes = alloc::vec![0u8; len as usize];
-        self.read_exact(
-            offset
-                .checked_add(LEN_PREFIX_LEN)
-                .assume("offset not near u64::MAX")?,
-            &mut bytes,
-        )?;
+        self.read_exact(start, &mut bytes)?;
         T::yoke(bytes.into_boxed_slice()).map(Handle)
     }
 }
@@ -704,6 +717,38 @@ mod tests {
         drop(writer);
 
         assert_matches!(manager.open(id), Err(StorageError::IoError));
+    }
+
+    /// Values over `MAX_UNCHECKED_LEN` are length-checked before loading, which
+    /// must accept one that ends exactly at the end of the file.
+    #[test]
+    fn test_load_large_value_at_end_of_file() {
+        let (dir, mut manager) = manager();
+        let writer = manager.create(graph_id()).unwrap();
+        let heads = HeadSet::new(
+            (0..=u8::MAX).flat_map(|id| (0..8u64).map(move |seg| located(id, seg, 1))),
+            located(0, 0, 0).location(),
+        );
+        let bytes = heads.to_bytes().unwrap();
+        assert!(bytes.len() > MAX_UNCHECKED_LEN as usize);
+        let end = writer.file.dump_bytes(FREE_START, &bytes).unwrap();
+
+        let path = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(end.try_into().unwrap()).unwrap();
+        writer.file.load::<HeadSet>(FREE_START).unwrap();
+
+        // One byte short.
+        file.set_len(u64::try_from(end).unwrap() - 1).unwrap();
+        assert_matches!(
+            writer.file.load::<HeadSet>(FREE_START).map(|_| ()),
+            Err(StorageError::IoError)
+        );
     }
 
     #[test]
