@@ -44,7 +44,13 @@ impl io::IoManager for Manager {
         Ok(None)
     }
 
-    fn remove(&mut self, _id: GraphId) -> Result<(), StorageError> {
+    fn remove(&mut self, id: GraphId) -> Result<(), StorageError> {
+        let index = self
+            .graph_ids
+            .iter()
+            .position(|&graph_id| graph_id == id)
+            .ok_or(StorageError::NoSuchStorage)?;
+        self.graph_ids.remove(index);
         Ok(())
     }
 

@@ -117,9 +117,11 @@ impl IoManager for FileManager {
 
     fn remove(&mut self, id: GraphId) -> Result<(), StorageError> {
         let name = IdPath::new(id);
-        libc::unlinkat(self.root(), name, 0)?;
-
-        Ok(())
+        match libc::unlinkat(self.root(), name, 0) {
+            Ok(()) => Ok(()),
+            Err(Errno::ENOENT) => Err(StorageError::NoSuchStorage),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn list(

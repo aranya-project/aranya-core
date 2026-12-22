@@ -265,13 +265,21 @@ impl<FM: IoManager> StorageProvider for LinearStorageProvider<FM> {
     }
 
     fn remove_storage(&mut self, graph: GraphId) -> Result<(), StorageError> {
-        self.manager.remove(graph)?;
-
-        self.storage
-            .remove(&graph)
-            .ok_or(StorageError::NoSuchStorage)?;
-
-        Ok(())
+        // The graph may exist on disk without having been opened here, so
+        // whether it existed is up to the manager, not `self.storage`.
+        match self.manager.remove(graph) {
+            Ok(()) => {
+                self.storage.remove(&graph);
+                Ok(())
+            }
+            // Already gone from the backend, but still drop it if open.
+            Err(StorageError::NoSuchStorage) => self
+                .storage
+                .remove(&graph)
+                .map(|_| ())
+                .ok_or(StorageError::NoSuchStorage),
+            Err(err) => Err(err),
+        }
     }
 
     fn list_graph_ids(
@@ -1429,6 +1437,38 @@ mod test {
         assert_matches!(
             p.add_command(&Init, Priority::Basic(0)),
             Err(StorageError::Bug(_))
+        );
+    }
+
+    /// The in-memory manager must report missing graphs like a file-backed one.
+    #[test]
+    fn test_remove_storage_in_memory() {
+        struct Init;
+        impl Command for Init {
+            fn id(&self) -> CmdId {
+                CmdId::from_bytes([1; 32])
+            }
+            fn parent(&self) -> Prior<Address> {
+                Prior::None
+            }
+            fn policy(&self) -> Option<&[u8]> {
+                Some(b"policy")
+            }
+            fn bytes(&self) -> &[u8] {
+                b"init"
+            }
+        }
+
+        let mut provider = LinearStorageProvider::new(Manager::new());
+        let mut p = provider.new_perspective(PolicyId::default());
+        p.add_command(&Init, Priority::Init).unwrap();
+        let (id, _) = provider.new_storage(p).unwrap();
+
+        assert_eq!(provider.remove_storage(id), Ok(()));
+        assert_eq!(provider.list_graph_ids().unwrap().count(), 0);
+        assert_eq!(
+            provider.remove_storage(id),
+            Err(StorageError::NoSuchStorage)
         );
     }
 
