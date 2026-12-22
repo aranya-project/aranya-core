@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::{thread::sleep, time::Duration};
+
 use crate::{
     data::{CaveatFailure::ConditionFailed, OperationId, ResourceId, Value},
     engine::{EnforcementEngine, EnforcementEngineError, ShmData},
@@ -41,7 +43,10 @@ fn test_access() {
             instance_id,
         })
         .unwrap_err();
-    assert!(matches!(err, EnforcementEngineError::CaveatFailed(0, ConditionFailed)));
+    assert!(matches!(
+        err,
+        EnforcementEngineError::CaveatFailed(0, ConditionFailed)
+    ));
 
     // The application tries to use that capability. This call should succeed.
     let v = engine
@@ -66,7 +71,7 @@ fn test_bad_request() {
     let instance_id = engine.register_application_instance(TEST_APPLICATION_ID);
 
     // Request a capability for an invalid resource
-    let resource_id = ResourceId::new(1);
+    let resource_id = ResourceId::new(100);
     let operation_id = OperationId::new(0);
     let err = engine
         .request_capability(instance_id, resource_id, operation_id)
@@ -86,4 +91,63 @@ fn test_bad_request() {
         err,
         EnforcementEngineError::PolicyEngine(FakePolicyError::CapRequestRejected)
     ));
+}
+
+#[test]
+fn test_token_bucket() {
+    let (shm, policy_engine, resources) = fake_setup();
+
+    let mut engine = EnforcementEngine::new(&shm, policy_engine, resources);
+    let instance_id = engine.register_application_instance(TEST_APPLICATION_ID);
+
+    let resource_id = ResourceId::from(1);
+    let operation_id = OperationId::from(0);
+    let capability = engine
+        .request_capability(instance_id, resource_id, operation_id)
+        .expect("Granted");
+
+    // The application tries to use that capability. This call should succeed
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect("call failed");
+
+    // This second call should also succeed
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect("call failed");
+
+    // This third call should fail because we have exhausted the token bucket
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect_err("call succeeded");
+
+    // If we wait a couple milliseconds, the token bucket should refill and this call will succeed
+    sleep(Duration::from_millis(2));
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect("call failed");
 }

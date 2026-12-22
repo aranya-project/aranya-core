@@ -34,6 +34,7 @@ impl ResourceInterface for FakeResources {
     ) -> Result<crate::data::Value, Self::Error> {
         match (resource_id.into(), operation_id.into()) {
             (0, 0) => Ok(Value::Integer(42)),
+            (1, 0) => Ok(Value::Integer(0)),
             (0, _) => Err(FakeResourceError::BadOperation),
             _ => Err(FakeResourceError::BadResource),
         }

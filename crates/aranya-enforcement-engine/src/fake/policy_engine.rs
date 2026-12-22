@@ -11,6 +11,7 @@ use crate::{
 };
 
 const RESOURCE_ZERO: ResourceId = ResourceId::new(0);
+const RESOURCE_ONE: ResourceId = ResourceId::new(1);
 const OPERATION_ZERO: OperationId = OperationId::new(0);
 
 /// Errors produced by [`FakePolicyEngine`].
@@ -77,7 +78,9 @@ impl PolicyInterface for FakePolicyEngine {
         };
 
         // Only allow requests for resource 0, operation 0
-        if resource_id != RESOURCE_ZERO || operation_id != OPERATION_ZERO {
+        if !(resource_id == RESOURCE_ZERO || resource_id == RESOURCE_ONE)
+            || operation_id != OPERATION_ZERO
+        {
             return Err(FakePolicyError::CapRequestRejected);
         }
 
@@ -95,10 +98,18 @@ impl PolicyInterface for FakePolicyEngine {
         );
 
         // Faked caveat
-        cap.add_caveat(Caveat {
-            parameter_number: 0,
-            operation: CaveatOperation::BitwiseAnd(1),
-        })?;
+        let caveat = match resource_id.into() {
+            0 => Caveat {
+                parameter_number: 0,
+                operation: CaveatOperation::BitwiseAnd(1),
+            },
+            1 => Caveat {
+                parameter_number: 0,
+                operation: CaveatOperation::TokenBucket(1000, 2000),
+            },
+            _ => panic!("Only valid for resources 0 and 1"),
+        };
+        cap.add_caveat(caveat)?;
 
         self.shm.write(|shm| {
             shm.capabilities.push(cap.clone());

@@ -4,8 +4,8 @@ use rand::rngs::ThreadRng;
 
 use crate::{
     data::{
-        Access, Capability, CapabilityError, CaveatFailure, Epoch, EpochId, InstanceId,
-        OperationId, ResourceId, Value,
+        Access, Capability, CapabilityError, CapabilityId, CaveatFailure, Epoch, EpochId,
+        InstanceId, OperationId, ResourceId, TokenBucketState, Value,
     },
     fake::{FakePolicyError, FakeResourceError, FakeShmError},
     interface::{PolicyInterface, ResourceInterface, ShmInterface},
@@ -77,6 +77,8 @@ pub struct EnforcementEngine<Shm, Pol, Res> {
     policy_engine: Pol,
     resources: Res,
     application_id_map: BTreeMap<InstanceId, ApplicationInfo>,
+    /// Token bucket state map, keyed by capability ID and parameter number
+    token_bucket_states: BTreeMap<CapabilityId, BTreeMap<usize, TokenBucketState>>,
     rng: ThreadRng,
 }
 
@@ -92,6 +94,7 @@ where
             policy_engine,
             resources,
             application_id_map: BTreeMap::new(),
+            token_bucket_states: BTreeMap::new(),
             rng: rand::rng(),
         }
     }
@@ -184,8 +187,9 @@ where
             return Err(EnforcementEngineError::EpochExpired);
         }
 
-        for (i, caveat) in capability.caveats.iter_mut().enumerate() {
-            if let Err(e) = caveat.evaluate(&access.parameters) {
+        for (i, caveat) in capability.caveats.iter().enumerate() {
+            let tbs = self.token_bucket_states.entry(capability.id).or_default();
+            if let Err(e) = caveat.evaluate(&access.parameters, tbs) {
                 return Err(EnforcementEngineError::CaveatFailed(i as u8, e));
             }
         }
@@ -194,5 +198,24 @@ where
             self.resources
                 .access(access.resource_id, access.operation_id, &access.parameters)?;
         Ok(res)
+    }
+
+    /// Clean up stale internal state for capabilities that are no longer valid.
+    ///
+    /// Stale state is not an operational problem (until you run out of memory), but this should be
+    /// called after removing capabilities.
+    pub fn clean_state(&mut self) -> Result<(), EnforcementEngineError> {
+        let cap_ids: Vec<_> = self
+            .shm
+            .read(|shm| shm.capabilities.iter().map(|c| c.id).collect())?;
+
+        let ids_to_check: Vec<CapabilityId> = self.token_bucket_states.keys().copied().collect();
+        for id in ids_to_check {
+            if !cap_ids.contains(&id) {
+                self.token_bucket_states.remove(&id);
+            }
+        }
+
+        Ok(())
     }
 }
