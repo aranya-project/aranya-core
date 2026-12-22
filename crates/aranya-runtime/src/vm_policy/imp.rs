@@ -201,15 +201,34 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
             Prior::Merge(_, _) => bug!("merge commands are not evaluated"),
         };
 
-        let VmProtocolData {
-            author_id,
-            kind,
-            serialized_fields: payload,
-            signature,
-        } = postcard::from_bytes(command.bytes()).map_err(|e| {
+        let (
+            VmProtocolData {
+                author_id,
+                kind,
+                serialized_fields: payload,
+                signature,
+            },
+            trailing,
+        ) = postcard::take_from_bytes(command.bytes()).map_err(|e| {
             error!("Could not deserialize: {e:?}");
             PolicyError::Read
         })?;
+
+        // Trailing bytes are not covered by the command ID or signature, so
+        // anyone relaying the command could have added them.
+        match placement {
+            CommandPlacement::OnGraphAtOrigin | CommandPlacement::OffGraph => {
+                if !trailing.is_empty() {
+                    error!(len = trailing.len(), "trailing bytes after command data");
+                    return Err(PolicyError::Read);
+                }
+            }
+            CommandPlacement::OnGraphInBraid => {
+                // The command is already in the graph. An error here would make
+                // the graph unmergeable, so tolerate commands which were stored
+                // before trailing bytes were rejected.
+            }
+        }
 
         let priority = self.get_command_priority(&kind)?;
 

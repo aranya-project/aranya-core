@@ -1,7 +1,7 @@
 #![cfg(test)]
 #![allow(clippy::panic)]
 
-use std::sync::Arc;
+use std::{assert_matches, sync::Arc};
 
 use aranya_crypto::{
     Rng,
@@ -11,8 +11,12 @@ use aranya_policy_compiler::Compiler;
 use aranya_policy_lang::lang::parse_policy_document;
 use aranya_policy_vm::{FfiContract, Machine, TypeContract, ffi::FfiModule as _, ident};
 use aranya_runtime::{
+    Address, ClientError, ClientState, CmdId, Command, NullSink, PolicyError, Prior,
+    RuntimeBuffers, Segment as _, Storage as _, StorageProvider as _, TraversalBuffer, mem_spill,
     policy::store::testing::NullStore,
+    storage::linear::testing::MemStorageProvider,
     testing::vm::{self, TestPolicyStore},
+    vm_action,
     vm_policy::{FLAVORS, FfiSet, VmPolicy, VmPolicyError, VmPolicyStore},
 };
 use test_log::test;
@@ -300,4 +304,79 @@ fn test_add_policy_after_restart() {
         FfiSet::new(),
     );
     assert_eq!(store.add_policy(&policy).expect("add after restart"), id);
+}
+
+/// Bytes after the serialized command data are covered by neither the command
+/// ID nor the signature, so a relay must not be able to add any.
+#[test]
+fn test_reject_trailing_bytes() {
+    struct RelayedInit {
+        id: CmdId,
+        policy: Vec<u8>,
+        data: Vec<u8>,
+    }
+
+    impl Command for RelayedInit {
+        fn id(&self) -> CmdId {
+            self.id
+        }
+        fn parent(&self) -> Prior<Address> {
+            Prior::None
+        }
+        fn policy(&self) -> Option<&[u8]> {
+            Some(&self.policy)
+        }
+        fn bytes(&self) -> &[u8] {
+            &self.data
+        }
+    }
+
+    let policy = compile_policy();
+    let (seal_ctx, key) = vm::random_seal_ctx();
+    let mut creator = ClientState::new(
+        new_policy_store(),
+        MemStorageProvider::default(),
+        Some(seal_ctx),
+    );
+    let graph_id = creator
+        .new_graph(&policy, vm_action!(initialize(0, key)), &mut NullSink)
+        .unwrap();
+
+    // Read the genuine init command out of the creator's storage.
+    let (id, data) = {
+        let head = creator.head_address(graph_id).unwrap();
+        let storage = creator.provider().get_storage(graph_id).unwrap();
+        let location = storage
+            .get_location(head, &mut TraversalBuffer::new())
+            .unwrap()
+            .unwrap();
+        let segment = storage.get_segment(location).unwrap();
+        let command = segment.get_command(location).unwrap();
+        (command.id(), command.bytes().to_vec())
+    };
+
+    let join = |data: Vec<u8>| {
+        let mut joiner = ClientState::new(new_policy_store(), MemStorageProvider::default(), None);
+        let mut trx = joiner.transaction(graph_id);
+        let command = RelayedInit {
+            id,
+            policy: policy.clone(),
+            data,
+        };
+        joiner.add_commands(
+            &mut trx,
+            &mut NullSink,
+            &[command],
+            &mut RuntimeBuffers::new(),
+            mem_spill,
+        )
+    };
+
+    let mut extended = data.clone();
+    extended.push(0);
+    assert_matches!(
+        join(extended),
+        Err(ClientError::PolicyError(PolicyError::Read))
+    );
+    assert_eq!(join(data).unwrap(), 1);
 }
