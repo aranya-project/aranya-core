@@ -702,6 +702,12 @@ impl SyncResponder {
     /// Writes a sync push message to target for the peer. The message will
     /// contain any commands not covered by the session's heads or by
     /// `response_cache`, the commands the peer is known to have.
+    ///
+    /// What to send is worked out afresh on every call, so a push does not
+    /// continue from the previous one. Messages are numbered consecutively
+    /// within a session: the peer must receive all of a session's pushes
+    /// with one [`SyncRequester`](super::SyncRequester), or each push must
+    /// use a new session.
     pub fn push(
         &mut self,
         target: &mut [u8],
@@ -735,6 +741,8 @@ impl SyncResponder {
             }
         }
         (self.to_send, _) = Self::find_needed_segments(have, storage, buffers)?;
+        // `next_send` indexes the list just replaced.
+        self.next_send = 0;
         let (commands, command_data, next_send) = self.get_commands(provider)?;
         let mut length = 0;
         if !commands.is_empty() {
@@ -1170,6 +1178,76 @@ mod tests {
             new,
             sample: reply.sample().collect(),
         }
+    }
+
+    /// Applies one push message to `dest`, if there is one. Returns how many
+    /// commands it carried and how many of them were new.
+    fn receive_push(
+        requester: &mut SyncRequester,
+        dest: &mut TestClient,
+        graph_id: GraphId,
+        message: &[u8],
+    ) -> (usize, usize) {
+        if message.is_empty() {
+            return (0, 0);
+        }
+        let SyncIncoming::Push(push) = SyncIncoming::decode(message).expect("decode") else {
+            panic!("expected a push message");
+        };
+        let reply = requester
+            .receive_push(push)
+            .expect("receive_push")
+            .expect("a push carries commands");
+        let mut sink = new_sink();
+        let mut rt_buffers = RuntimeBuffers::new();
+        let mut trx = dest.transaction(graph_id);
+        let new = dest
+            .add_commands(
+                &mut trx,
+                &mut sink,
+                reply.commands(),
+                &mut rt_buffers,
+                mem_spill,
+            )
+            .expect("add_commands");
+        dest.commit(trx, &mut sink, &mut rt_buffers, mem_spill)
+            .expect("commit");
+        (reply.commands().len(), new)
+    }
+
+    /// Each push on one responder sends whatever the cache does not cover,
+    /// wherever the previous push stopped.
+    #[test]
+    fn push_on_reused_responder_sends_new_commands() {
+        const SESSION: u128 = 7;
+        let (mut a, graph_id) = client_with_commands(5);
+        let mut b = new_client();
+        run_full_session(&mut a, &mut b, graph_id);
+
+        let mut buffers = TraversalBuffers::new();
+        let mut cache = PeerCache::new();
+        let mut responder = SyncResponder::new();
+        responder
+            .start_session(SESSION, graph_id, 0, [])
+            .expect("start_session");
+        let mut requester = SyncRequester::new_session_id(graph_id, SESSION);
+        let mut target = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
+
+        for i in 0..4 {
+            let held = b.head_address(graph_id).expect("b head");
+            a.update_heads(graph_id, [held], &mut cache, &mut buffers.primary, Rng)
+                .expect("update_heads");
+            extend_chain(&mut a, graph_id, 100 + i..101 + i);
+            let len = responder
+                .push(&mut target, a.provider(), &cache, &mut buffers)
+                .expect("push");
+            let (sent, new) = receive_push(&mut requester, &mut b, graph_id, &target[..len]);
+            assert_eq!((sent, new), (1, 1), "push {i}");
+        }
+        assert_eq!(
+            b.head_address(graph_id).expect("b head"),
+            a.head_address(graph_id).expect("a head"),
+        );
     }
 
     /// Decodes the sample a request carries, given the requester's cache.
