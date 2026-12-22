@@ -300,20 +300,20 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         // Try to run command, or revert if failed.
         sink.begin();
         let checkpoint = perspective.checkpoint();
-        let priority = match policy.call_rule(
-            command,
-            perspective,
-            sink,
-            CommandPlacement::OnGraphAtOrigin,
-        ) {
-            Ok(priority) => priority,
-            Err(e) => {
-                perspective.revert(checkpoint)?;
-                sink.rollback();
-                return Err(e.into());
-            }
-        };
-        perspective.add_command(command, priority)?;
+        let result = policy
+            .call_rule(
+                command,
+                perspective,
+                sink,
+                CommandPlacement::OnGraphAtOrigin,
+            )
+            .map_err(ClientError::from)
+            .and_then(|priority| Ok(perspective.add_command(command, priority)?));
+        if let Err(e) = result {
+            sink.rollback();
+            perspective.revert(checkpoint)?;
+            return Err(e);
+        }
         sink.commit();
 
         Ok(())
@@ -397,11 +397,13 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
         let phead = match &self.perspective {
             Some(p) => match p.head_address()? {
                 Prior::None | Prior::Merge(_, _) => bug!("expected single head"),
-                Prior::Single(addr) => Some(addr.id),
+                Prior::Single(addr) => Some(addr),
             },
             None => None,
         };
-        if phead == Some(parent.id) {
+        // Compare the whole address: the max cut is claimed by the peer, and
+        // `add_command` only accepts an exact match.
+        if phead == Some(parent) {
             // Command will append to current perspective.
             return Ok(self
                 .perspective
@@ -472,7 +474,10 @@ impl<SP: StorageProvider, PS: PolicyStore> Transaction<SP, PS> {
             return Err(e.into());
         }
         // An init's priority is fully determined by its structure.
-        perspective.add_command(command, Priority::Init)?;
+        if let Err(e) = perspective.add_command(command, Priority::Init) {
+            sink.rollback();
+            return Err(e.into());
+        }
 
         let (_, storage) = provider.new_storage(perspective)?;
 
@@ -740,7 +745,7 @@ fn get_policy<PS: PolicyStore>(
 
 #[cfg(test)]
 mod test {
-    use std::{assert_matches, collections::HashMap};
+    use std::{assert_matches, cell::Cell, collections::HashMap};
 
     use aranya_crypto::id::{Id, IdTag};
     use test_log::test;
@@ -1249,6 +1254,174 @@ mod test {
         let seq = lookup(g, "seq").unwrap();
         let seq = std::str::from_utf8(&seq).unwrap();
         assert_eq!(seq.matches('b').count(), 1, "seq={seq}");
+    }
+
+    /// Counts sink calls, so tests can check that every `begin` is closed.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct CountingSink {
+        begin: usize,
+        commit: usize,
+        rollback: usize,
+    }
+
+    impl Sink<Never> for CountingSink {
+        fn begin(&mut self) {
+            self.begin = self.begin.checked_add(1).unwrap();
+        }
+        fn consume(&mut self, effect: Never) {
+            match effect {}
+        }
+        fn rollback(&mut self) {
+            self.rollback = self.rollback.checked_add(1).unwrap();
+        }
+        fn commit(&mut self) {
+            self.commit = self.commit.checked_add(1).unwrap();
+        }
+    }
+
+    /// A command which changes its parent once the policy has read its data,
+    /// so that `call_rule` succeeds but `add_command` fails.
+    struct ShiftyCommand {
+        inner: SeqCommand,
+        evaluated: Cell<bool>,
+    }
+
+    impl ShiftyCommand {
+        fn new(id: CmdId, prior: Prior<Address>) -> Self {
+            Self {
+                inner: SeqCommand::new(id, prior),
+                evaluated: Cell::new(false),
+            }
+        }
+    }
+
+    impl Command for ShiftyCommand {
+        fn id(&self) -> CmdId {
+            self.inner.id()
+        }
+
+        fn parent(&self) -> Prior<Address> {
+            if self.evaluated.get() {
+                Prior::Single(Address {
+                    id: mkid("bad"),
+                    max_cut: MaxCut::new(0),
+                })
+            } else {
+                self.inner.parent()
+            }
+        }
+
+        fn policy(&self) -> Option<&[u8]> {
+            self.inner.policy()
+        }
+
+        fn bytes(&self) -> &[u8] {
+            self.evaluated.set(true);
+            self.inner.bytes()
+        }
+    }
+
+    /// Add `cmd` between `b2` and `d`, expecting failure, then check that the
+    /// transaction is still usable and that `cmd` left no facts behind.
+    fn check_failed_command_leaves_no_trace(
+        cmd: impl Command,
+        expected_sink: &CountingSink,
+    ) -> ClientError {
+        let client = ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+        let mut gb = GraphBuilder::init(client, &[mkid("a")]).unwrap();
+        // Leave a perspective open with `b2` as its head.
+        gb.line(mkid("a"), &[mkid("b"), mkid("b2")]).unwrap();
+
+        let mut sink = CountingSink::default();
+        let err = gb
+            .trx
+            .add_commands(
+                &[cmd],
+                &mut gb.client.provider,
+                &mut gb.client.policy_store,
+                &mut sink,
+                &mut gb.buffers,
+                &mem_spill,
+            )
+            .expect_err("command should fail");
+        assert_eq!(&sink, expected_sink);
+
+        gb.line(mkid("b2"), &[mkid("d")]).unwrap();
+        gb.commit().unwrap();
+
+        let g = gb.client.provider.get_storage(mkid("a")).unwrap();
+        let head: CmdId = mkid("d");
+        assert_eq!(sole_head(g).id, head);
+        let seq = lookup(g, "seq").unwrap();
+        assert_eq!(std::str::from_utf8(&seq).unwrap(), "a:b:b2:d");
+
+        err
+    }
+
+    /// A parent with the right ID but the wrong max cut is not the head of the
+    /// current perspective, so the command must be refused before it runs.
+    #[test]
+    fn test_parent_max_cut_mismatch() {
+        let parent = Address {
+            id: mkid("b2"),
+            max_cut: MaxCut::new(7),
+        };
+        let cmd = SeqCommand::new(mkid("c"), Prior::Single(parent));
+        let err = check_failed_command_leaves_no_trace(cmd, &CountingSink::default());
+        assert_matches!(err, ClientError::NoSuchParent(id) if id == parent.id);
+    }
+
+    /// If `add_command` fails after the rule has run, the rule's fact writes
+    /// must be reverted and the sink rolled back.
+    #[test]
+    fn test_failed_add_command_is_reverted() {
+        let parent = Address {
+            id: mkid("b2"),
+            max_cut: MaxCut::new(2),
+        };
+        let cmd = ShiftyCommand::new(mkid("c"), Prior::Single(parent));
+        let err = check_failed_command_leaves_no_trace(
+            cmd,
+            &CountingSink {
+                begin: 1,
+                commit: 0,
+                rollback: 1,
+            },
+        );
+        assert_matches!(
+            err,
+            ClientError::StorageError(StorageError::PerspectiveHeadMismatch)
+        );
+    }
+
+    /// As [`test_failed_add_command_is_reverted`], for the init command.
+    #[test]
+    fn test_failed_init_add_command_rolls_back_sink() {
+        let mut client = ClientState::new(SeqPolicyStore, MemStorageProvider::default(), None);
+        let mut trx = Transaction::new(mkid("a"));
+        let mut sink = CountingSink::default();
+        let err = trx
+            .add_commands(
+                &[ShiftyCommand::new(mkid("a"), Prior::None)],
+                &mut client.provider,
+                &mut client.policy_store,
+                &mut sink,
+                &mut RuntimeBuffers::new(),
+                &mem_spill,
+            )
+            .expect_err("init should fail");
+        assert_matches!(
+            err,
+            ClientError::StorageError(StorageError::PerspectiveHeadMismatch)
+        );
+        assert_eq!(
+            sink,
+            CountingSink {
+                begin: 1,
+                commit: 0,
+                rollback: 1,
+            }
+        );
     }
 
     #[test]
