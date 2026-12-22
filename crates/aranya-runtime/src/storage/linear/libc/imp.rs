@@ -281,21 +281,23 @@ impl Writer {
         Ok((item, off))
     }
 
-    fn write_root(&mut self) -> Result<(), StorageError> {
-        self.root.generation = self
-            .root
+    /// Durably writes `root` as the next generation. `self.root` only changes
+    /// if that succeeds.
+    fn write_root(&mut self, mut root: Root) -> Result<(), StorageError> {
+        root.generation = root
             .generation
             .checked_add(1)
             .assume("generation will not overflow u64")?;
-        self.root.checksum = self.root.calc_checksum();
+        root.checksum = root.calc_checksum();
 
         // Write to the inactive slot and flush. The other slot still
         // holds the previously committed root, so a crash mid-write
         // leaves at least one valid root on disk. Ping-pong for next
         // time.
         let slot = self.next_root;
-        self.file.dump_root(slot, &self.root)?;
+        self.file.dump_root(slot, &root)?;
         self.file.sync()?;
+        self.root = root;
         self.next_root = other_root(slot);
 
         Ok(())
@@ -341,8 +343,16 @@ impl Write for Writer {
         // Append the head set, then atomically point the root at it + the
         // fact cache.
         let (_, heads_offset) = self.append_at(|_| heads.clone())?;
-        self.root.heads = Some(heads_offset);
-        self.root.fact_cache = Some(fact_cache.get());
+        // Stage the new root in a copy so that a failure below leaves us at
+        // the last committed state. `append_at` has already advanced
+        // `self.root.free_offset`, which stays advanced on failure: the new
+        // root may reach the disk even if its sync fails, so the head set it
+        // refers to must not be overwritten.
+        let root = Root {
+            heads: Some(heads_offset),
+            fact_cache: Some(fact_cache.get()),
+            ..self.root
+        };
 
         // Barrier 1: ensure the appended data is durable before the
         // root that references it, so a crash can't leave the root
@@ -353,7 +363,7 @@ impl Write for Writer {
         }
 
         // Barrier 2: durably record the new root and write frontier.
-        self.write_root()?;
+        self.write_root(root)?;
         Ok(())
     }
 }
@@ -484,6 +494,11 @@ impl File {
     }
 
     fn sync(&self) -> Result<(), StorageError> {
+        #[cfg(test)]
+        if fault::should_fail_sync() {
+            return Err(StorageError::IoError);
+        }
+
         // `fdatasync` is sufficient for durability here: we only ever need the
         // data and the metadata required to read it back (file size, block
         // mapping), never timestamps. It avoids the extra inode-metadata journal
@@ -551,6 +566,29 @@ impl<T: Readable> Deref for Handle<T> {
     type Target = T::Archived;
     fn deref(&self) -> &Self::Target {
         self.0.get()
+    }
+}
+
+/// Fault injection for tests.
+#[cfg(test)]
+pub(super) mod fault {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        /// How many more syncs on this thread until one fails.
+        static SYNCS_UNTIL_FAILURE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Makes the `n`th (from 1) sync from now on this thread fail, once.
+    pub fn fail_nth_sync(n: u32) {
+        SYNCS_UNTIL_FAILURE.set(Some(n));
+    }
+
+    pub fn should_fail_sync() -> bool {
+        let remaining = SYNCS_UNTIL_FAILURE.get().map(|n| n.saturating_sub(1));
+        let fail = remaining == Some(0);
+        SYNCS_UNTIL_FAILURE.set(if fail { None } else { remaining });
+        fail
     }
 }
 
@@ -704,6 +742,53 @@ mod tests {
         drop(writer);
 
         assert_matches!(manager.open(id), Err(StorageError::IoError));
+    }
+
+    /// A failed commit must leave the writer at the last committed state, and
+    /// usable. The first sync is for the appended data, the second for the
+    /// root.
+    #[test]
+    fn test_failed_commit_keeps_committed_state() {
+        for failing_sync in [1, 2] {
+            let (_dir, mut manager) = manager();
+            let id = graph_id();
+            let mut writer = manager.create(id).unwrap();
+            writer.commit(&heads(1), FactCacheOffset::new(1)).unwrap();
+            let heads_offset = writer.heads_offset().unwrap();
+
+            fault::fail_nth_sync(failing_sync);
+            assert_matches!(
+                writer.commit(&heads(2), FactCacheOffset::new(2)),
+                Err(StorageError::IoError)
+            );
+            assert_eq!(writer.heads().unwrap(), heads(1), "sync {failing_sync}");
+            assert_eq!(writer.heads_offset().unwrap(), heads_offset);
+            assert_eq!(writer.fact_cache().unwrap(), FactCacheOffset::new(1));
+
+            writer.commit(&heads(3), FactCacheOffset::new(3)).unwrap();
+            assert_eq!(writer.root.generation, 2);
+            drop(writer);
+            let writer = manager.open(id).unwrap().unwrap();
+            assert_eq!(writer.heads().unwrap(), heads(3));
+        }
+    }
+
+    /// If only the root's sync fails, the root may still reach the disk, so
+    /// later appends must not overwrite the data it refers to.
+    #[test]
+    fn test_failed_root_sync_keeps_data_intact() {
+        let (_dir, mut manager) = manager();
+        let id = graph_id();
+        let mut writer = manager.create(id).unwrap();
+        writer.commit(&heads(1), FactCacheOffset::new(1)).unwrap();
+
+        fault::fail_nth_sync(2);
+        assert!(writer.commit(&heads(2), FactCacheOffset::new(2)).is_err());
+        writer.append(|_| 1u64).unwrap();
+        drop(writer);
+
+        let writer = manager.open(id).unwrap().unwrap();
+        assert_eq!(writer.heads().unwrap(), heads(2));
     }
 
     #[test]
