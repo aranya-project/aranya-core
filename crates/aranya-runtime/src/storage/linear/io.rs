@@ -21,9 +21,11 @@ use crate::{
 /// IO manager for creating and opening writers for a graph.
 pub trait IoManager {
     type Writer: Write;
-    /// Create new writer for the graph ID. Should error if already exists.
+    /// Create new writer for the graph ID. Should error if already exists,
+    /// unless creation was interrupted before the first commit.
     fn create(&mut self, id: GraphId) -> Result<Self::Writer, StorageError>;
-    /// Open existing writer for the graph ID.
+    /// Open existing writer for the graph ID. Returns `None` if it doesn't
+    /// exist, or if creation was interrupted before the first commit.
     fn open(&mut self, id: GraphId) -> Result<Option<Self::Writer>, StorageError>;
     /// Remove storage for a graph ID.
     fn remove(&mut self, id: GraphId) -> Result<(), StorageError>;

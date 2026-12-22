@@ -86,33 +86,57 @@ impl FileManager {
     fn root(&self) -> libc::BorrowedFd<'_> {
         libc::AsFd::as_fd(&self.fd)
     }
+
+    /// Creates and locks a file for `id`, which must not exist.
+    fn create_file(&self, id: GraphId) -> Result<OwnedFd, Errno> {
+        let fd = libc::openat(
+            self.root(),
+            IdPath::new(id),
+            O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
+            S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP,
+        )?;
+        libc::flock(&fd, LOCK_EX | LOCK_NB)?;
+        Ok(fd)
+    }
+
+    /// Opens and locks the existing file for `id`.
+    fn open_file(&self, id: GraphId) -> Result<OwnedFd, Errno> {
+        let fd = libc::openat(self.root(), IdPath::new(id), O_RDWR | O_CLOEXEC, 0)?;
+        libc::flock(&fd, LOCK_EX | LOCK_NB)?;
+        Ok(fd)
+    }
 }
 
 impl IoManager for FileManager {
     type Writer = Writer;
 
     fn create(&mut self, id: GraphId) -> Result<Self::Writer, StorageError> {
-        let name = IdPath::new(id);
-        let fd = libc::openat(
-            self.root(),
-            name,
-            O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC,
-            S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP,
-        )?;
-        libc::flock(&fd, LOCK_EX | LOCK_NB)?;
+        match self.open_file(id) {
+            Ok(fd) => {
+                // Replace the file if it was left by an interrupted creation.
+                // We hold its lock, so nothing else is still using it.
+                let old = File { fd: Arc::new(fd) };
+                if !old.never_committed()? {
+                    error!(%id, "storage already exists");
+                    return Err(StorageError::IoError);
+                }
+                warn!(%id, "replacing storage whose creation was interrupted");
+                self.remove(id)?;
+            }
+            Err(Errno::ENOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let fd = self.create_file(id)?;
         // TODO(jdygert): fallocate?
         Writer::create(fd)
     }
 
     fn open(&mut self, id: GraphId) -> Result<Option<Self::Writer>, StorageError> {
-        let name = IdPath::new(id);
-        let fd = match libc::openat(self.root(), name, O_RDWR | O_CLOEXEC, 0) {
-            Ok(fd) => fd,
-            Err(Errno::ENOENT) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        libc::flock(&fd, LOCK_EX | LOCK_NB)?;
-        Ok(Some(Writer::open(fd)?))
+        match self.open_file(id) {
+            Ok(fd) => Writer::open(fd),
+            Err(Errno::ENOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn remove(&mut self, id: GraphId) -> Result<(), StorageError> {
@@ -175,6 +199,10 @@ const PREALLOC_CHUNK: i64 = 4 * 1024 * 1024;
 /// serialized value. See [`File::dump_bytes`] and [`File::load`].
 const LEN_PREFIX_LEN: i64 = 4;
 
+/// Number of values appended to a new file before its first root is written:
+/// the init segment's facts, the init segment, and the head set.
+const MAX_UNCOMMITTED_VALUES: usize = 3;
+
 impl Writer {
     fn create(fd: OwnedFd) -> Result<Self, StorageError> {
         let file = File { fd: Arc::new(fd) };
@@ -192,7 +220,8 @@ impl Writer {
         })
     }
 
-    fn open(fd: OwnedFd) -> Result<Self, StorageError> {
+    /// Returns `None` if the file was never committed to.
+    fn open(fd: OwnedFd) -> Result<Option<Self>, StorageError> {
         let file = File { fd: Arc::new(fd) };
 
         // Pick the latest valid root and remember which slot it came
@@ -208,20 +237,26 @@ impl Writer {
             },
             (Ok(root_a), Err(_)) => (root_a, ROOT_A),
             (Err(_), Ok(root_b)) => (root_b, ROOT_B),
-            (Err(e), Err(_)) => return Err(e),
+            (Err(e), Err(_)) => {
+                return if file.never_committed()? {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
+            }
         };
 
         // Everything up to the write frontier is known to be
         // allocated; `ensure_capacity` grows from here as needed.
         let alloc_end = root.free_offset;
 
-        Ok(Self {
+        Ok(Some(Self {
             file,
             root,
             alloc_end,
             next_root: other_root(chosen),
             data_dirty: false,
-        })
+        }))
     }
 
     /// Grows the preallocated region so it covers `end`, extending
@@ -463,6 +498,57 @@ impl File {
         Ok(())
     }
 
+    /// Reads until `buf` is full or the end of the file, and returns how much
+    /// was read.
+    fn read_available(&self, offset: i64, buf: &mut [u8]) -> Result<usize, StorageError> {
+        let mut len = 0usize;
+        while let Some(rest) = buf.get_mut(len..).filter(|rest| !rest.is_empty()) {
+            let at = offset
+                .checked_add(i64::try_from(len).assume("read within bounds")?)
+                .assume("read within bounds")?;
+            match libc::pread(&self.fd, rest, at) {
+                Ok(0) => break,
+                Ok(n) => len = len.checked_add(n).assume("read within bounds")?,
+                Err(Errno::EINTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(len)
+    }
+
+    /// Whether creating this file was interrupted before its first commit.
+    ///
+    /// The caller may discard the file if so, which means this must not be
+    /// true for a graph that is merely corrupt. A commit always leaves a
+    /// nonzero root behind, so any nonzero control data rules it out. In case
+    /// the roots were zeroed later, so does having more values than creation
+    /// writes before the first root.
+    fn never_committed(&self) -> Result<bool, StorageError> {
+        let mut page = [0u8; PAGE as usize];
+        for offset in [0, ROOT_A, ROOT_B] {
+            let len = self.read_available(offset, &mut page)?;
+            if page.iter().take(len).any(|&b| b != 0) {
+                return Ok(false);
+            }
+        }
+
+        let mut offset = FREE_START;
+        for _ in 0..=MAX_UNCOMMITTED_VALUES {
+            let mut prefix = [0u8; LEN_PREFIX_LEN as usize];
+            self.read_available(offset, &mut prefix)?;
+            let len = u32::from_be_bytes(prefix);
+            if len == 0 {
+                // Nothing is stored as zero bytes, so this is the end.
+                return Ok(true);
+            }
+            offset = offset
+                .checked_add(LEN_PREFIX_LEN)
+                .and_then(|o| o.checked_add(len.into()))
+                .assume("a few `u32` lengths fit in `i64`")?;
+        }
+        Ok(false)
+    }
+
     fn write_all(&self, mut offset: i64, mut buf: &[u8]) -> Result<(), StorageError> {
         while !buf.is_empty() {
             match libc::pwrite(&self.fd, buf, offset) {
@@ -484,6 +570,11 @@ impl File {
     }
 
     fn sync(&self) -> Result<(), StorageError> {
+        #[cfg(test)]
+        if fault::should_fail_sync() {
+            return Err(StorageError::IoError);
+        }
+
         // `fdatasync` is sufficient for durability here: we only ever need the
         // data and the metadata required to read it back (file size, block
         // mapping), never timestamps. It avoids the extra inode-metadata journal
@@ -551,6 +642,29 @@ impl<T: Readable> Deref for Handle<T> {
     type Target = T::Archived;
     fn deref(&self) -> &Self::Target {
         self.0.get()
+    }
+}
+
+/// Fault injection for tests.
+#[cfg(test)]
+pub(super) mod fault {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        /// How many more syncs on this thread until one fails.
+        static SYNCS_UNTIL_FAILURE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Makes the `n`th (from 1) sync from now on this thread fail, once.
+    pub fn fail_nth_sync(n: u32) {
+        SYNCS_UNTIL_FAILURE.set(Some(n));
+    }
+
+    pub fn should_fail_sync() -> bool {
+        let remaining = SYNCS_UNTIL_FAILURE.get().map(|n| n.saturating_sub(1));
+        let fail = remaining == Some(0);
+        SYNCS_UNTIL_FAILURE.set(if fail { None } else { remaining });
+        fail
     }
 }
 
@@ -704,6 +818,95 @@ mod tests {
         drop(writer);
 
         assert_matches!(manager.open(id), Err(StorageError::IoError));
+    }
+
+    /// Checks that `id` is reported as absent, and can be created and used.
+    fn assert_recoverable(manager: &mut FileManager, id: GraphId) {
+        assert_matches!(manager.open(id), Ok(None));
+        let mut writer = manager.create(id).unwrap();
+        writer.commit(&heads(9), FactCacheOffset::new(9)).unwrap();
+        drop(writer);
+        let writer = manager.open(id).unwrap().unwrap();
+        assert_eq!(writer.heads().unwrap(), heads(9));
+    }
+
+    /// Checks that `id` can't be opened, and that failing to open or create
+    /// it leaves the file as it was.
+    fn assert_corrupt(dir: &tempfile::TempDir, manager: &mut FileManager, id: GraphId) {
+        let path = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let before = std::fs::read(&path).unwrap();
+        assert_matches!(manager.open(id), Err(StorageError::IoError));
+        assert_matches!(manager.create(id), Err(StorageError::IoError));
+        assert!(std::fs::read(&path).unwrap() == before, "file changed");
+    }
+
+    /// A crash before the first commit must not make the graph ID unusable.
+    #[test]
+    fn test_interrupted_create_is_recoverable() {
+        let id = graph_id();
+
+        // Before anything was appended.
+        let (_dir, mut manager) = manager();
+        drop(manager.create(id).unwrap());
+        assert_recoverable(&mut manager, id);
+
+        // After appending.
+        let (_dir, mut manager) = self::manager();
+        let mut writer = manager.create(id).unwrap();
+        writer.append(|_| 1u64).unwrap();
+        writer.append(|_| 2u64).unwrap();
+        drop(writer);
+        assert_recoverable(&mut manager, id);
+
+        // Before the file was preallocated.
+        let (dir, mut manager) = self::manager();
+        drop(manager.create(id).unwrap());
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            std::fs::File::create(entry.unwrap().path()).unwrap();
+        }
+        assert_recoverable(&mut manager, id);
+    }
+
+    /// Losing the roots of a graph that was committed is corruption. It must
+    /// not be mistaken for an interrupted creation, which would let the
+    /// graph be overwritten.
+    #[test]
+    fn test_corrupt_committed_graph_is_not_recreated() {
+        let id = graph_id();
+
+        // Only one commit, so the second slot was never written.
+        let (dir, mut manager) = manager();
+        let mut writer = manager.create(id).unwrap();
+        writer.commit(&heads(1), FactCacheOffset::new(1)).unwrap();
+        writer.file.write_all(ROOT_A, &[0xFF; 64]).unwrap();
+        drop(writer);
+        assert_corrupt(&dir, &mut manager, id);
+
+        // Both slots written, then both damaged.
+        let (dir, mut manager) = self::manager();
+        let mut writer = manager.create(id).unwrap();
+        writer.commit(&heads(1), FactCacheOffset::new(1)).unwrap();
+        writer.commit(&heads(2), FactCacheOffset::new(2)).unwrap();
+        writer.file.write_all(ROOT_A, &[0xFF; 64]).unwrap();
+        writer.file.write_all(ROOT_B, &[0; 64]).unwrap();
+        drop(writer);
+        assert_corrupt(&dir, &mut manager, id);
+
+        // Both slots zeroed, but there is more data than creation writes.
+        let (dir, mut manager) = self::manager();
+        let mut writer = manager.create(id).unwrap();
+        for i in 1..=4 {
+            writer.commit(&heads(i), FactCacheOffset::new(1)).unwrap();
+        }
+        writer.file.write_all(ROOT_A, &[0; 64]).unwrap();
+        writer.file.write_all(ROOT_B, &[0; 64]).unwrap();
+        drop(writer);
+        assert_corrupt(&dir, &mut manager, id);
     }
 
     #[test]

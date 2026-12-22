@@ -246,7 +246,17 @@ impl<FM: IoManager> StorageProvider for LinearStorageProvider<FM> {
         };
 
         let file = self.manager.create(graph_id)?;
-        Ok((graph_id, entry.insert(LinearStorage::create(file, init)?)))
+        match LinearStorage::create(file, init) {
+            Ok(storage) => Ok((graph_id, entry.insert(storage))),
+            Err(err) => {
+                // `create` made this storage, so it holds nothing but the
+                // failed attempt. Remove it so the graph can be created later.
+                if let Err(remove_err) = self.manager.remove(graph_id) {
+                    tracing::error!(?remove_err, "could not remove partly created storage");
+                }
+                Err(err)
+            }
+        }
     }
 
     fn get_storage(&mut self, graph: GraphId) -> Result<&mut Self::Storage, StorageError> {
