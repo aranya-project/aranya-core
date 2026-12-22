@@ -1,18 +1,25 @@
 #![cfg(test)]
 #![allow(clippy::panic)]
 
-use std::sync::Arc;
+use std::{assert_matches, borrow::Borrow as _, sync::Arc};
 
 use aranya_crypto::{
-    Rng,
+    DeviceId, Rng, SigningKey,
     default::{DefaultCipherSuite, DefaultEngine},
+    policy::Cmd,
 };
 use aranya_policy_compiler::Compiler;
 use aranya_policy_lang::lang::parse_policy_document;
-use aranya_policy_vm::{FfiContract, Machine, TypeContract, ffi::FfiModule as _, ident};
+use aranya_policy_vm::{
+    FfiContract, Machine, Module, Struct, TypeContract, Value, ffi::FfiModule as _, ident,
+};
 use aranya_runtime::{
+    Address, ClientError, ClientState, CmdId, Command, NullSink, PolicyError, Prior,
+    RuntimeBuffers, mem_spill,
     policy::store::testing::NullStore,
+    storage::linear::testing::MemStorageProvider,
     testing::vm::{self, TestPolicyStore},
+    vm_action,
     vm_policy::{FLAVORS, FfiSet, VmPolicy, VmPolicyError, VmPolicyStore},
 };
 use test_log::test;
@@ -33,7 +40,12 @@ fn new_policy_stores<const N: usize>() -> [TestPolicyStore; N] {
 
 /// Compile and serialize the policy.
 fn compile_policy() -> Vec<u8> {
-    let ast = parse_policy_document(vm::TEST_POLICY_1).unwrap();
+    compile(vm::TEST_POLICY_1)
+}
+
+/// Compile and serialize `policy`.
+fn compile(policy: &str) -> Vec<u8> {
+    let ast = parse_policy_document(policy).unwrap();
     let module = Compiler::new(&ast)
         .flavors(&FLAVORS)
         .allow_test_fail(true)
@@ -300,4 +312,156 @@ fn test_add_policy_after_restart() {
         FfiSet::new(),
     );
     assert_eq!(store.add_policy(&policy).expect("add after restart"), id);
+}
+
+/// A `get_key` which exits early must not yield a key, even if a value which
+/// looks like one was already on the stack.
+#[test]
+fn test_get_key_abnormal_exit() {
+    const POLICY: &str = r#"---
+policy-version: 2
+---
+
+```policy
+base[init] BaseInit {
+    fields {
+        key: bytes
+    }
+    get_key(this, _dev: id) option[bytes] {
+        return Some(this.key)
+    }
+}
+
+command Init with BaseInit {
+    fields {
+        nonce: int,
+    }
+    policy() {
+        finish {}
+    }
+}
+
+action[init] initialize(nonce: int, key: bytes) {
+    publish Init {
+        key: key,
+        nonce: nonce,
+    }
+}
+
+function first(a: option[bytes], _b: bool) option[bytes] {
+    return a
+}
+
+function fail_if(fail: bool) bool {
+    if fail {
+        return test_fail()
+    }
+    return false
+}
+
+base[basic] BaseSelfKeyed {
+    fields {
+        key: bytes,
+        fail: bool,
+    }
+    get_key(this, _dev: id) option[bytes] {
+        return first(Some(this.key), fail_if(this.fail))
+    }
+}
+
+command SelfKeyed with BaseSelfKeyed {
+    attributes {
+        priority: 0,
+    }
+    fields {}
+    policy() {
+        finish {}
+    }
+}
+```
+"#;
+
+    /// Mirrors the wire format of a command's data.
+    #[derive(serde::Serialize)]
+    struct WireData<'a> {
+        author_id: DeviceId,
+        kind: aranya_policy_vm::Identifier,
+        serialized_fields: &'a [u8],
+        signature: &'a [u8],
+    }
+
+    struct SignedCommand {
+        id: CmdId,
+        parent: Address,
+        data: Vec<u8>,
+    }
+
+    impl Command for SignedCommand {
+        fn id(&self) -> CmdId {
+            self.id
+        }
+        fn parent(&self) -> Prior<Address> {
+            Prior::Single(self.parent)
+        }
+        fn policy(&self) -> Option<&[u8]> {
+            None
+        }
+        fn bytes(&self) -> &[u8] {
+            &self.data
+        }
+    }
+
+    let policy = compile(POLICY);
+    let machine = Machine::from_module(Module::read_from_slice(&policy).unwrap()).unwrap();
+    let (seal_ctx, key) = vm::random_seal_ctx();
+    let mut cs = ClientState::new(
+        new_policy_store(),
+        MemStorageProvider::default(),
+        Some(seal_ctx),
+    );
+    let graph_id = cs
+        .new_graph(&policy, vm_action!(initialize(0, key)), &mut NullSink)
+        .unwrap();
+    let parent = cs.head_address(graph_id).unwrap();
+
+    // Signed by a key which the graph has never seen.
+    let sk = SigningKey::<DefaultCipherSuite>::new(Rng);
+    let vk = postcard::to_allocvec(&sk.public().unwrap()).unwrap();
+    let mut add = |fail: bool| {
+        let payload = machine
+            .serialize_struct(&Struct::new(
+                ident!("SelfKeyed"),
+                [
+                    (ident!("key"), Value::Bytes(vk.clone())),
+                    (ident!("fail"), Value::Bool(fail)),
+                ],
+            ))
+            .unwrap();
+        let (signature, id) = sk
+            .sign_cmd(Cmd::Basic {
+                name: "SelfKeyed",
+                parent_id: &parent.id,
+                data: &payload,
+            })
+            .unwrap();
+        let data = postcard::to_allocvec(&WireData {
+            author_id: DeviceId::default(),
+            kind: ident!("SelfKeyed"),
+            serialized_fields: &payload,
+            signature: signature.to_bytes().borrow(),
+        })
+        .unwrap();
+        let mut trx = cs.transaction(graph_id);
+        cs.add_commands(
+            &mut trx,
+            &mut NullSink,
+            &[SignedCommand { id, parent, data }],
+            &mut RuntimeBuffers::new(),
+            mem_spill,
+        )
+    };
+
+    assert_matches!(add(true), Err(ClientError::PolicyError(PolicyError::Panic)));
+    // The same command is fine when `get_key` returns normally.
+    assert_eq!(add(false).unwrap(), 1);
 }

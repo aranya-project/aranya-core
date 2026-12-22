@@ -159,11 +159,17 @@ impl<CE: aranya_crypto::Engine> VmPolicy<CE> {
         let mut sink = NullSink;
         let mut io = VmPolicyIO::new(facts, &mut sink, &self.engine, &self.ffis);
 
-        let (_, value) = self
+        let (reason, value) = self
             .machine
             .call_get_key(command_struct.clone(), envelope.author_id(), &mut io)
             .inspect_err(|e| warn!(error = %e, "failed getting key"))
             .map_err(|_| PolicyError::Panic)?;
+
+        // On any other exit, `value` is whatever was left on the stack.
+        if !matches!(reason, ExitReason::Normal) {
+            warn!(%reason, "`get_key` did not return normally");
+            return Err(PolicyError::Panic);
+        }
 
         let key_bytes = value.ok_or_else(|| {
             warn!("no key present");
