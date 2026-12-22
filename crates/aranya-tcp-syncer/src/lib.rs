@@ -384,11 +384,15 @@ where
             response_syncer.start_session(session_id, graph_id, 0, [])?;
             assert!(response_syncer.ready());
             let mut target = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
+            // `push` records what it writes as held by the peer, so keep that
+            // only once the message is sent.
+            let mut pushed_cache = response_cache.clone();
             let len = response_syncer.push(
                 &mut target,
                 self.client_state.lock().expect("poisoned").provider(),
-                response_cache,
+                &mut pushed_cache,
                 &mut self.rt_buffers.traversal,
+                Rng,
             )?;
             if len > 0 {
                 if len as u64 > subscription.remaining_bytes {
@@ -399,6 +403,7 @@ where
                     let mut stream = TcpStream::connect(addr)?;
                     stream.write_all(&self.return_address)?;
                     stream.write_all(&target)?;
+                    *response_cache = pushed_cache;
                     subscription.remaining_bytes = subscription
                         .remaining_bytes
                         .checked_sub(len as u64)

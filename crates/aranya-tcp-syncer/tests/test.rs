@@ -291,6 +291,79 @@ fn test_sync_subscribe() -> Result<()> {
     Ok(())
 }
 
+/// A push the subscriber's transport refused is sent again with the next
+/// one.
+#[test]
+fn test_undelivered_push_is_resent() -> Result<()> {
+    let client1 = make_client();
+    let mut buffers = RuntimeBuffers::new();
+    let spill_dir = std::env::temp_dir();
+    let make_spill = || LibcSpill::new(&spill_dir);
+    let sink1 = Arc::new(Mutex::new(TestSink::new()));
+    let (tx1, rx1) = mpsc::channel();
+    let server1 = get_server()?;
+    let syncer1 = Arc::new(Mutex::new(Syncer::new(
+        Arc::clone(&client1),
+        Arc::clone(&sink1),
+        tx1,
+        server1.local_addr()?,
+        &spill_dir,
+    )?));
+
+    let client2 = make_client();
+    let sink2 = Arc::new(Mutex::new(TestSink::new()));
+    let (tx2, rx2) = mpsc::channel();
+    let server2 = get_server()?;
+    let addr2 = server2.local_addr()?;
+    let syncer2 = Arc::new(Mutex::new(Syncer::new(
+        Arc::clone(&client2),
+        Arc::clone(&sink2),
+        tx2,
+        addr2,
+        &spill_dir,
+    )?));
+
+    let graph_id = client1.lock().unwrap().new_graph(
+        &0u64.to_be_bytes(),
+        TestActions::Init(0),
+        sink1.lock().unwrap().deref_mut(),
+    )?;
+    let addr1 = spawn_syncer(Arc::clone(&syncer1), rx1, server1)?;
+    syncer2.lock().unwrap().subscribe(
+        client2.lock().unwrap().deref_mut(),
+        SyncRequester::new(graph_id, Rng),
+        60,
+        u64::MAX,
+        addr1,
+    )?;
+
+    let mut act_and_push = |i| -> Result<()> {
+        sink1.lock().unwrap().add_expectation(TestEffect::Got(i));
+        sink2.lock().unwrap().add_expectation(TestEffect::Got(i));
+        client1.lock().unwrap().action(
+            graph_id,
+            sink1.lock().unwrap().deref_mut(),
+            TestActions::SetValue(i, i),
+            &mut buffers,
+            make_spill,
+        )?;
+        syncer1.lock().unwrap().push(graph_id)?;
+        sleep(Duration::from_millis(200));
+        Ok(())
+    };
+
+    // Nothing listens at the subscriber's address.
+    drop(server2);
+    act_and_push(0)?;
+    assert_eq!(sink2.lock().unwrap().count(), 1);
+
+    let server2 = TcpListener::bind(addr2)?;
+    spawn_syncer(Arc::clone(&syncer2), rx2, server2)?;
+    act_and_push(1)?;
+    assert_eq!(sink2.lock().unwrap().count(), 0);
+    Ok(())
+}
+
 fn get_server() -> Result<TcpListener> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
 }

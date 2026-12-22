@@ -1,14 +1,14 @@
 use alloc::vec;
 
 use aranya_crypto::Csprng;
-use buggy::{BugExt as _, bug};
+use buggy::{Bug, BugExt as _, bug};
 use heapless::Vec;
 use itertools::Itertools as _;
 use serde::{Deserialize, Serialize};
 
 use super::{
     COMMAND_RESPONSE_MAX, COMMAND_SAMPLE_MAX, MAX_SYNC_MESSAGE_SIZE, PollIncoming,
-    SEGMENT_BUFFER_MAX, SyncError,
+    SEGMENT_BUFFER_MAX, SyncCommand, SyncError,
     requester::SyncRequestMessage,
     sample::{self, AtMerge, skip_jump},
     wire::{
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     LocatedAddress, StorageError,
-    command::{Address, CmdId, Command},
+    command::{Address, CmdId, Command, CommandExt as _},
     storage::{
         GraphId, Location, MaxCut, Segment as _, Storage, StorageProvider, TraversalBuffer,
         TraversalBuffers,
@@ -29,7 +29,7 @@ const PEER_HEAD_MAX: usize = 100;
 
 /// The committed commands a peer is known to hold, kept as the heads of
 /// that set: no head is an ancestor of another.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PeerCache {
     heads: Vec<LocatedAddress, PEER_HEAD_MAX>,
     /// No reply from the peer has arrived since this cache was created. A
@@ -702,12 +702,21 @@ impl SyncResponder {
     /// Writes a sync push message to target for the peer. The message will
     /// contain any commands not covered by the session's heads or by
     /// `response_cache`, the commands the peer is known to have.
+    ///
+    /// The commands in the message are added to `response_cache`, so the next
+    /// push carries on from there. The peer has not received them yet: a
+    /// transport that can tell a push was not sent should pass a clone of the
+    /// peer's cache and keep it only once the message is sent. If a push is
+    /// lost anyway, the peer lacks the parents of later ones, and should call
+    /// [`PeerCache::saw_missing_parent`] so that its next poll resets the
+    /// cache.
     pub fn push(
         &mut self,
         target: &mut [u8],
         provider: &mut impl StorageProvider,
-        response_cache: &PeerCache,
+        response_cache: &mut PeerCache,
         buffers: &mut TraversalBuffers,
+        rng: impl Csprng,
     ) -> Result<usize, SyncError> {
         use SyncResponderState as S;
         let Some(graph_id) = self.graph_id else {
@@ -738,6 +747,7 @@ impl SyncResponder {
         let (commands, command_data, next_send) = self.get_commands(provider)?;
         let mut length = 0;
         if !commands.is_empty() {
+            let tips = tips(&commands)?;
             let message = SyncType::Push {
                 message: SyncResponseMessage::SyncResponse {
                     session_id: self.session_id()?,
@@ -758,6 +768,15 @@ impl SyncResponder {
                 .get_mut(length..total_length)
                 .ok_or(SyncError::BufferTooSmall)?;
             data_target.copy_from_slice(&command_data);
+
+            // Update a copy, so that an error doesn't leave commands recorded
+            // that the caller won't send.
+            let mut cache = response_cache.clone();
+            let storage = provider.get_storage(graph_id)?;
+            for addr in tips {
+                cache.add_command(storage, addr, &mut buffers.primary, &rng)?;
+            }
+            *response_cache = cache;
 
             self.message_index = self
                 .message_index
@@ -845,6 +864,28 @@ impl SyncResponder {
     fn session_id(&self) -> Result<u128, SyncError> {
         Ok(self.session_id.assume("session id is set")?)
     }
+}
+
+/// The addresses of the commands that are not a parent of another one.
+/// Holding these implies holding the rest.
+fn tips(commands: &[CommandMeta]) -> Result<vec::Vec<Address>, Bug> {
+    commands
+        .iter()
+        .filter(|meta| {
+            !commands
+                .iter()
+                .any(|child| child.parent.into_iter().any(|parent| parent.id == meta.id))
+        })
+        .map(|meta| {
+            SyncCommand {
+                id: meta.id,
+                parent: meta.parent,
+                policy: None,
+                data: &[],
+            }
+            .address()
+        })
+        .collect()
 }
 
 /// Atomically add both the command policy and bytes.
@@ -1692,5 +1733,151 @@ mod tests {
                 .map(|s| s.max_cut.get())
                 .collect::<vec::Vec<_>>()
         );
+    }
+
+    /// Pushes from `source` to `dest` the way a transport does, with a new
+    /// session for each push and one cache for the peer. Returns how many
+    /// commands the push carried and how many of them were new.
+    fn deliver_push(
+        source: &mut TestClient,
+        dest: &mut TestClient,
+        graph_id: GraphId,
+        cache: &mut PeerCache,
+    ) -> (usize, usize) {
+        const SESSION: u128 = 7;
+        let mut sink = new_sink();
+        let mut rt_buffers = RuntimeBuffers::new();
+        let mut target = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
+        let mut responder = SyncResponder::new();
+        responder
+            .start_session(SESSION, graph_id, 0, [])
+            .expect("start_session");
+        let len = responder
+            .push(
+                &mut target,
+                source.provider(),
+                cache,
+                &mut rt_buffers.traversal,
+                Rng,
+            )
+            .expect("push");
+        if len == 0 {
+            return (0, 0);
+        }
+
+        let SyncIncoming::Push(push) = SyncIncoming::decode(&target[..len]).expect("decode") else {
+            panic!("expected a push message");
+        };
+        let mut requester = SyncRequester::new_session_id(graph_id, SESSION);
+        let reply = requester
+            .receive_push(push)
+            .expect("receive_push")
+            .expect("a push carries commands");
+        let mut trx = dest.transaction(graph_id);
+        let new = dest
+            .add_commands(
+                &mut trx,
+                &mut sink,
+                reply.commands(),
+                &mut rt_buffers,
+                mem_spill,
+            )
+            .expect("add_commands");
+        dest.commit(trx, &mut sink, &mut rt_buffers, mem_spill)
+            .expect("commit");
+        (reply.commands().len(), new)
+    }
+
+    /// A subscriber that only ever receives pushes keeps up, and is sent
+    /// each command once.
+    #[test]
+    fn push_does_not_resend_pushed_commands() {
+        let (mut a, graph_id) = client_with_commands(1);
+        let mut b = new_client();
+        let mut cache = PeerCache::new();
+        assert_eq!(deliver_push(&mut a, &mut b, graph_id, &mut cache), (1, 1));
+        for i in 0..COMMAND_RESPONSE_MAX as u64 + 30 {
+            extend_chain(&mut a, graph_id, 100 + i..101 + i);
+            let (sent, new) = deliver_push(&mut a, &mut b, graph_id, &mut cache);
+            assert_eq!((sent, new), (1, 1), "push {i}");
+        }
+        assert_eq!(deliver_push(&mut a, &mut b, graph_id, &mut cache), (0, 0));
+        assert_eq!(
+            b.head_address(graph_id).expect("b head"),
+            a.head_address(graph_id).expect("a head"),
+        );
+    }
+
+    /// Commands that do not fit in one push go in the next ones.
+    #[test]
+    fn pushes_drain_a_backlog() {
+        let (mut a, graph_id) = client_with_commands(2 * COMMAND_RESPONSE_MAX as u64 + 50);
+        let mut b = new_client();
+        let mut cache = PeerCache::new();
+        for sent in [COMMAND_RESPONSE_MAX, COMMAND_RESPONSE_MAX, 50, 0] {
+            assert_eq!(
+                deliver_push(&mut a, &mut b, graph_id, &mut cache),
+                (sent, sent)
+            );
+        }
+    }
+
+    /// A push covering several branches records the tip of each.
+    #[test]
+    fn push_records_every_branch() {
+        let (mut root, graph_id) = client_with_commands(1);
+        let mut hub = new_client();
+        for i in 0..2 {
+            let mut branch = new_client();
+            run_full_session(&mut root, &mut branch, graph_id);
+            extend_chain(&mut branch, graph_id, 100 + 10 * i..102 + 10 * i);
+            run_full_session(&mut branch, &mut hub, graph_id);
+        }
+        let mut b = new_client();
+        let mut cache = PeerCache::new();
+        assert_eq!(deliver_push(&mut hub, &mut b, graph_id, &mut cache), (5, 5));
+        assert_eq!(cache.heads().len(), 2);
+        assert_eq!(deliver_push(&mut hub, &mut b, graph_id, &mut cache), (0, 0));
+    }
+
+    /// A push that does not fit in the target records nothing, so a retry
+    /// sends the same commands.
+    #[test]
+    fn failed_push_records_nothing() {
+        let (mut a, graph_id) = client_with_commands(5);
+        let mut b = new_client();
+        let mut cache = PeerCache::new();
+        // Room for the message but not for the command data after it.
+        let mut target = vec![0u8; MAX_SYNC_MESSAGE_SIZE];
+        let mut buffers = TraversalBuffers::new();
+        let mut responder = SyncResponder::new();
+        responder
+            .start_session(7, graph_id, 0, [])
+            .expect("start_session");
+        let len = responder
+            .push(
+                &mut target,
+                a.provider(),
+                &mut PeerCache::new(),
+                &mut buffers,
+                Rng,
+            )
+            .expect("push");
+        let mut responder = SyncResponder::new();
+        responder
+            .start_session(7, graph_id, 0, [])
+            .expect("start_session");
+        let err = responder
+            .push(
+                &mut target[..len - 1],
+                a.provider(),
+                &mut cache,
+                &mut buffers,
+                Rng,
+            )
+            .expect_err("the target is too small");
+        assert!(matches!(err, SyncError::BufferTooSmall), "{err:?}");
+        assert!(cache.heads().is_empty());
+        assert_eq!(deliver_push(&mut a, &mut b, graph_id, &mut cache), (5, 5));
     }
 }
