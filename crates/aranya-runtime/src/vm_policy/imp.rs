@@ -218,8 +218,24 @@ impl<CE: aranya_crypto::Engine> Policy for VmPolicy<CE> {
             PolicyError::InternalError
         })?;
 
+        // The kind is chosen by the peer, so check that the command's structure
+        // matches its flavor before running any policy code. In particular, an
+        // init command supplies its own key, so anybody can sign one: it must
+        // only run at the root of a graph.
+        let flavor = def.flavor.as_str();
+        let is_root = matches!(command.parent(), Prior::None);
+        if is_root != (flavor == "init") {
+            warn!(%kind, flavor, is_root, "command parent does not match its flavor");
+            return Err(PolicyError::Rejected);
+        }
+        let has_policy = command.policy().is_some();
+        if has_policy != matches!(flavor, "init" | "finalize") {
+            warn!(%kind, flavor, has_policy, "command policy does not match its flavor");
+            return Err(PolicyError::Rejected);
+        }
+
         let command_id = command.id();
-        let envelope = match def.flavor.as_str() {
+        let envelope = match flavor {
             "basic" => Envelope::Basic(BasicEnvelope {
                 command_id,
                 parent_id,
