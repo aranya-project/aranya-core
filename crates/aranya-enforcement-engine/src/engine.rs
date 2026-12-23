@@ -31,6 +31,14 @@ impl ShmData {
     pub fn remove_epoch(&mut self, epoch_id: EpochId) -> bool {
         self.epochs.remove(&epoch_id).is_some()
     }
+
+    /// Increment an epoch by its ID. Returns an `Err(EnforcementEngineError)` if the epoch does
+    /// not exist.
+    pub fn increment_epoch(&mut self, epoch_id: EpochId) -> Result<(), EnforcementEngineError> {
+        let value = self.epochs.get_mut(&epoch_id).ok_or(EnforcementEngineError::EpochNotFound)?;
+        *value += 1;
+        Ok(())
+    }
 }
 
 /// Information stored in the [`EnforcementEngine`] keyed on the application's [`InstanceId`].

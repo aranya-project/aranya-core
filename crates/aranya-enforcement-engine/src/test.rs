@@ -33,7 +33,8 @@ fn test_access() {
         .request_capability(instance_id, resource_id, operation_id)
         .expect("Granted");
 
-    // The application tries to use that capability. This call should fail.
+    // The application tries to use that capability. This call should fail due to the parameter
+    // failing the caveat (see `src/fake/policy_engine.rs:101` for the fake caveat definitions).
     let err = engine
         .access(&crate::data::Access {
             resource_id,
@@ -150,4 +151,51 @@ fn test_token_bucket() {
             instance_id,
         })
         .expect("call failed");
+}
+
+#[test]
+fn test_epoch() {
+    // Create SHM, fake policy engine, and fake resource
+    let (shm, policy_engine, resources) = fake_setup();
+
+    // Set up an enforcement engine and application
+    let mut engine = EnforcementEngine::new(&shm, policy_engine, resources);
+    let instance_id = engine.register_application_instance(TEST_APPLICATION_ID);
+
+    // The application asks for a capability
+    let resource_id = ResourceId::from(0);
+    let operation_id = OperationId::from(0);
+    let capability = engine
+        .request_capability(instance_id, resource_id, operation_id)
+        .expect("Granted");
+
+    // The application tries to use that capability. This call should succeed.
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![Value::Integer(1)],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect("call should succeed");
+
+    // Increment the epoch
+    shm.shm_write(|shm| {
+        let epoch_id = *shm.epochs.first_entry().expect("no epochs").key();
+        shm.increment_epoch(epoch_id).expect("could not increment epoch");
+        Ok(())
+    })
+    .expect("could not mutate shm");
+
+    // The application tries to use that capability. The same call should fail now.
+    engine
+        .access(&crate::data::Access {
+            resource_id,
+            operation_id,
+            parameters: vec![Value::Integer(1)],
+            capability_id: capability.id,
+            instance_id,
+        })
+        .expect_err("call should fail");
 }
